@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 6] = [V1, V2, V3, V4, V5, V6];
+const MIGRATIONS: [&str; 7] = [V1, V2, V3, V4, V5, V6, V7];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -90,6 +90,13 @@ const V6: &str = "
 ALTER TABLE projects ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE trash ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE rechecked (event_id INTEGER PRIMARY KEY, risk TEXT NOT NULL);
+";
+
+/// One of `layout::COLORS`, or NULL.
+const V7: &str = "
+ALTER TABLE projects ADD COLUMN color TEXT;
+ALTER TABLE session_groups ADD COLUMN color TEXT;
+ALTER TABLE sessions ADD COLUMN color TEXT;
 ";
 
 pub struct Store {

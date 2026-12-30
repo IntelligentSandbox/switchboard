@@ -73,6 +73,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/rules/{id}/level", post(rule_level))
         .route("/rules/try", post(rule_try))
         .route("/descriptions", post(describe))
+        .route("/colors", post(color))
         .route("/trash", get(async |State(a): Ctx| found(Some(trash::list(&a.store())?))).post(trash_put))
         .route("/trash/{id}/restore", post(trash_restore))
         .route("/sessions/{id}/restore", post(session_restore))
@@ -94,6 +95,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/panel.js", get(|| async { file(JS, ui!("panel.js")) }))
         .route("/pages.js", get(|| async { file(JS, ui!("pages.js")) }))
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
+        .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
@@ -270,6 +272,18 @@ struct Description {
 
 async fn describe(State(a): Ctx, Json(d): Json<Description>) -> Reply {
     let ok = layout::describe(&a.store(), &key(&d.key)?, &d.text)?;
+    changed_if(&a, ok)
+}
+
+#[derive(Deserialize)]
+struct Color {
+    key: String,
+    /// Empty removes it.
+    color: String,
+}
+
+async fn color(State(a): Ctx, Json(c): Json<Color>) -> Reply {
+    let ok = layout::color(&a.store(), &key(&c.key)?, &c.color)?;
     changed_if(&a, ok)
 }
 

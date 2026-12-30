@@ -46,12 +46,13 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
   - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
+- **Colors:** press the drop in a project's, group's or session's panel to tint it on the map and in the sidebar. Red, orange and yellow are not offered, because they mark what needs you.
 - **Sidebar:** the same projects, groups and sessions as a list. The arrows fold each level.
 - **Archive:** saved sessions and your own notes, searchable. Copy one as Markdown to give another agent the context, show its session on the map, or copy the command that resumes it if Claude Code still has the session.
 - **Trash:** what you deleted in the last 30 days, ready to restore.
 - **Is it helping?** How often you switch projects, and how long you take to act.
 - **Rules:** what gets flagged as critical or high. Change a rule's level, turn it off, or add your own for a command (`docker system prune`) or files (`*.sql`, `migrations/`). Try a command to see what it would trigger, without running it. Keep several rulesets, for example a strict one and a bare one, and switch between them. Built-in rules can be deleted from a ruleset and reloaded later.
-- **Settings:** notifications, breaks, whether focus fades or hides everything else, whether to ask before deleting, and saving every session automatically (off by default).
+- **Settings:** light or dark theme, notifications, breaks, whether focus fades or hides everything else, whether to ask before deleting, and saving every session automatically (off by default).
 
 Hover over anything unfamiliar for an explanation.
 

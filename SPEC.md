@@ -119,6 +119,7 @@ Graphical first: a view shows shapes, states and counts, and text waits one clic
 - Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
 - Projects are arranged automatically until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
 - Projects and groups can have a description, shown on hover.
+- Projects, groups and sessions can each have a tint from a small palette. It only colours backgrounds, so status keeps its borders, icons and labels, and it has no red, orange or yellow, which mean that something needs me.
 - Projects, groups and sessions can each be renamed, focused and deleted, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
 - New sessions always start in their folder's project, even if I moved the earlier ones.
 - Switches are counted between my projects, so two folders in one project are not a switch.

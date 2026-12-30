@@ -48,6 +48,7 @@ const PATHS = {
   note: "M5 4h14v10l-6 6H5zM19 14h-6v6",
   archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  drop: "M12 3.5s6 6 6 10.5a6 6 0 0 1-12 0c0-4.5 6-10.5 6-10.5",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   list: "M9 6h11M9 12h11M9 18h11M4.5 6v.01M4.5 12v.01M4.5 18v.01",
@@ -67,6 +68,8 @@ export function icon(name, className = "") {
   const p = document.createElementNS(ns, "path");
   p.setAttribute("d", PATHS[name] || PATHS.dot);
   svg.append(p);
+  // Redraws replace every icon, so one that spins picks up where the clock says it should be.
+  if (name === "spark") svg.style.animationDelay = `-${Date.now() % 5000}ms`;
   return svg;
 }
 
@@ -116,6 +119,8 @@ export const folder = (key) => {
   const f = (all[0]?.path || "").split("/").filter(Boolean).pop() || "";
   return f === name(key) ? "" : f;
 };
+/** The user's tint for a project or group, or null. A session has its own in `color`. */
+export const colorOf = (key) => names.get(key)?.color || null;
 export const description = (key) => names.get(key)?.description || "";
 /** How many sessions it has, the older ones included. */
 export const size = (key) => names.get(key)?.sessions || 0;

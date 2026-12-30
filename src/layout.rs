@@ -122,7 +122,7 @@ fn started_in(store: &Store) -> Result<HashMap<String, Inside>> {
 
 /// Projects and groups with the user's names for them, or a number.
 pub fn names(store: &Store) -> Result<Value> {
-    let mut q = store.db.prepare_cached("SELECT id, COALESCE(name, 'Project ' || id), name IS NOT NULL, x, y, description, kept FROM projects ORDER BY id")?;
+    let mut q = store.db.prepare_cached("SELECT id, COALESCE(name, 'Project ' || id), name IS NOT NULL, x, y, description, kept, color FROM projects ORDER BY id")?;
     let inside = started_in(store)?;
     let more = |key: String, description: Option<String>| {
         let (sessions, dirs) = inside.get(&key).cloned().unwrap_or_default();
@@ -136,12 +136,12 @@ pub fn names(store: &Store) -> Result<Value> {
     let projects = q.query_map([], |r| {
         let at = r.get::<_, Option<f64>>(3)?.zip(r.get::<_, Option<f64>>(4)?);
         let key = format!("project:{}", r.get::<_, i64>(0)?);
-        Ok(with(json!({"at": at, "kept": r.get::<_, bool>(6)?, "name": r.get::<_, String>(1)?, "renamed": r.get::<_, bool>(2)?}), more(key, r.get(5)?)))
+        Ok(with(json!({"at": at, "color": r.get::<_, Option<String>>(7)?, "kept": r.get::<_, bool>(6)?, "name": r.get::<_, String>(1)?, "renamed": r.get::<_, bool>(2)?}), more(key, r.get(5)?)))
     })?;
-    let mut q = store.db.prepare_cached("SELECT id, project, COALESCE(name, 'Group ' || id), name IS NOT NULL, description FROM session_groups ORDER BY id")?;
+    let mut q = store.db.prepare_cached("SELECT id, project, COALESCE(name, 'Group ' || id), name IS NOT NULL, description, color FROM session_groups ORDER BY id")?;
     let groups = q.query_map([], |r| {
         let key = format!("group:{}", r.get::<_, i64>(0)?);
-        Ok(with(json!({"project": r.get::<_, i64>(1)?, "name": r.get::<_, String>(2)?, "renamed": r.get::<_, bool>(3)?}), more(key, r.get(4)?)))
+        Ok(with(json!({"project": r.get::<_, i64>(1)?, "color": r.get::<_, Option<String>>(5)?, "name": r.get::<_, String>(2)?, "renamed": r.get::<_, bool>(3)?}), more(key, r.get(4)?)))
     })?;
     Ok(json!({"projects": projects.collect::<rusqlite::Result<Vec<_>>>()?, "groups": groups.collect::<rusqlite::Result<Vec<_>>>()?}))
 }
@@ -169,6 +169,26 @@ pub fn describe(store: &Store, key: &Key, text: &str) -> Result<bool> {
     Ok(match key {
         Key::Project(id) => store.exec("UPDATE projects SET description = ? WHERE id = ?", &[&text, id])?,
         Key::Group(id) => store.exec("UPDATE session_groups SET description = ? WHERE id = ?", &[&text, id])?,
+        Key::Session(_) => 0,
+    } > 0)
+}
+
+/// The tints to choose from. Red, orange and yellow are left out, because they mean that something needs the user.
+const COLORS: [&str; 6] = ["blue", "teal", "green", "purple", "pink", "gray"];
+
+/// Tints a project, group or session. Empty removes the tint. False if there is no such thing or colour.
+pub fn color(store: &Store, key: &Key, color: &str) -> Result<bool> {
+    let color = Some(color).filter(|c| !c.is_empty());
+    if color.is_some_and(|c| !COLORS.contains(&c)) {
+        return Ok(false);
+    }
+    Ok(match key {
+        Key::Project(id) => store.exec("UPDATE projects SET color = ? WHERE id = ?", &[&color, id])?,
+        Key::Group(id) => store.exec("UPDATE session_groups SET color = ? WHERE id = ?", &[&color, id])?,
+        Key::Session(s) if known(store, s)? => {
+            store.set_session(s, "color", color)?;
+            1
+        }
         Key::Session(_) => 0,
     } > 0)
 }
@@ -496,6 +516,18 @@ mod tests {
         let p = names(&s).unwrap()["projects"][2].clone();
         assert_eq!((&p["name"], &p["kept"], &p["sessions"]), (&json!("Research"), &json!(true), &json!(0)));
         assert_eq!(names(&s).unwrap()["projects"][0]["kept"], false);
+    }
+
+    #[test]
+    fn colors() {
+        let s = three();
+        let go = |k: &str, c: &str| color(&s, &Key::parse(k).unwrap(), c).unwrap();
+        assert!(go("project:1", "teal") && go("session:a", "pink"));
+        let session = |s: &Store| crate::views::user_state(s, "a").unwrap().color;
+        assert_eq!((&names(&s).unwrap()["projects"][0]["color"], session(&s).as_deref()), (&json!("teal"), Some("pink")));
+        assert!(!go("project:1", "red") && !go("project:9", "teal") && !go("group:9", "teal") && !go("session:x", "teal"));
+        assert!(go("project:1", "") && go("session:a", ""));
+        assert_eq!((&names(&s).unwrap()["projects"][0]["color"], session(&s)), (&json!(null), None));
     }
 
     #[test]

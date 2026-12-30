@@ -1,4 +1,4 @@
-import { ago, anyPlaced, api, auth, brief, count, description, focusButton, folder, go, h, headline, icon, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setNames, size, statusOf } from "./base.js";
+import { ago, anyPlaced, api, auth, brief, colorOf, count, description, focusButton, folder, go, h, headline, icon, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setNames, size, statusOf } from "./base.js";
 import * as canvas from "./canvas.js";
 import { dragRows, setSpots } from "./drag.js";
 import * as pages from "./pages.js";
@@ -195,7 +195,7 @@ function treeRow(key, list, r, kids) {
   const here = one ? r.session === one.session_id : r.place === key || (shut && list.some((n) => n.session_id === r.session));
   const visit = () => { zoomTo = one ? null : key; location.hash === url ? draw(true) : go(url); };
   const fold = () => { shut ? folded.delete(key) : folded.add(key); localStorage.setItem("folded", JSON.stringify([...folded])); sidebar(route()); };
-  const row = h("div", { className: `side-row ${kind}${one?.group ? " deep" : ""}${away ? " dim" : ""}${box.focus === key ? " focused" : ""}`, "data-key": key },
+  const row = h("div", { className: `side-row ${kind}${one?.group ? " deep" : ""}${away ? " dim" : ""}${box.focus === key ? " focused" : ""}`, "data-key": key, "data-tint": one ? one.color : colorOf(key) },
     !one && h("button", { className: "twist", style: list.length ? null : { visibility: "hidden" }, "aria-expanded": String(!shut), title: shut ? "Show what is inside" : "Hide what is inside", "aria-label": `${shut ? "Open" : "Close"} ${text}`, onclick: fold }, icon("chevron")),
     h("button", { className: "side-item", onclick: visit, "aria-current": here ? "page" : null },
       h("i", { className: "tile tiny " + mark.tone, title: mark.hint }, icon(mark.icon)),

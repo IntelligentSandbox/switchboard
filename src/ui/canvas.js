@@ -1,6 +1,6 @@
 // The map: a frame per project, groups inside it, a card per session, and its subagents wired underneath.
 // Everything has a fixed place, so a card can change state without moving.
-import { ago, description, folder, go, h, icon, inside, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
+import { ago, colorOf, description, folder, go, h, icon, inside, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
 import * as dnd from "./drag.js";
 
 const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18, EMPTY_H = 64;
@@ -191,7 +191,7 @@ function frame(key, x, y, { w, h: height }, dim, selected) {
   const kind = kindOf(key);
   const url = placeUrl(key);
   frames.set(key, { x, y, w, h: height });
-  return h("div", { className: `frame ${kind}${dim ? " dim" : ""}${selected === key ? " selected" : ""}`, "data-key": key, onclick: () => go(url), style: { left: x + "px", top: y + "px", width: w + "px", height: height + "px" } },
+  return h("div", { className: `frame ${kind}${dim ? " dim" : ""}${selected === key ? " selected" : ""}`, "data-key": key, "data-tint": colorOf(key), onclick: () => go(url), style: { left: x + "px", top: y + "px", width: w + "px", height: height + "px" } },
     h("a", { className: "frame-name", href: url, "data-node": key, title: description(key) || `Click to rename this ${kind}, describe it or focus on it` }, name(key), folder(key) && h("span", { className: "folder" }, folder(key))),
     bin(key, name(key)));
 }
@@ -202,7 +202,7 @@ function bin(key, text, style = {}) {
 
 function card(s, x, y, dim, selected) {
   const st = statusOf(s.status, s.level);
-  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, title: sessionTip(s, label(s)),
+  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
     "aria-label": `${st.label}: ${label(s)}, ${name("project:" + s.project)}`, style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
     h("div", { className: "node-title" }, label(s)),
     h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim" }, ago(s.since))));

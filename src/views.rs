@@ -206,6 +206,7 @@ pub struct SessionRow {
     #[serde(flatten)]
     pub place: Place,
     pub name: Option<String>,
+    pub color: Option<String>,
     pub goal: String,
     pub last_seen: i64,
     pub ended: bool,
@@ -227,9 +228,9 @@ pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
         .map(|(session_id, harness, last_seen, folder, shown)| {
             let goal = goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
             let ended = ended(store, &session_id)?;
-            let (place, name) = (layout.place(&session_id, folder.as_deref()), user_state(store, &session_id)?.name);
+            let (place, Mine { name, color, .. }) = (layout.place(&session_id, folder.as_deref()), user_state(store, &session_id)?);
             let cwd = start_dir(store, &session_id)?;
-            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, last_seen })
+            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, color, last_seen })
         })
         .collect()
 }
@@ -245,6 +246,7 @@ pub struct Node {
     #[serde(flatten)]
     pub place: Place,
     pub name: Option<String>,
+    pub color: Option<String>,
     pub harness: String,
     pub goal: String,
     /// approval | question | failure | finished | working | interrupted | quiet | ended
@@ -285,7 +287,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, harness: s.harness, goal: s.goal });
+        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -383,6 +385,7 @@ pub struct Card {
     #[serde(flatten)]
     pub place: Place,
     pub name: Option<String>,
+    pub color: Option<String>,
     pub harness: String,
     pub goal: Option<Line>,
     pub latest_ask: Option<Line>,
@@ -410,7 +413,7 @@ pub struct Card {
 pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
     let events = store.session(session)?;
     let Some(last) = events.last() else { return Ok(None) };
-    let Mine { note, name } = user_state(store, session)?;
+    let Mine { note, name, color } = user_state(store, session)?;
     let last_reviewed = last_reviewed(store, session)?;
     let new: Vec<&Event> = events.iter().filter(|e| e.ts > last_reviewed.unwrap_or(0)).collect();
     let line = |e: &Event, text: &str| Line { text: text.to_owned(), events: vec![e.id] };
@@ -454,6 +457,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         trashed: layout.trashed(session),
         cwd: start_dir(store, session)?,
         name,
+        color,
         harness: last.harness.clone(),
         goal: prompts.first().map(|e| text(e)),
         latest_ask: prompts.last().filter(|_| prompts.len() > 1).map(|e| text(e)),
@@ -481,11 +485,12 @@ fn incomplete(events: &[Event]) -> bool {
 pub struct Mine {
     pub note: Option<String>,
     pub name: Option<String>,
+    pub color: Option<String>,
 }
 
 pub fn user_state(store: &Store, session: &str) -> Result<Mine> {
-    let mut q = store.db.prepare_cached("SELECT note, name FROM sessions WHERE session_id = ?")?;
-    Ok(q.query_row([session], |r| Ok(Mine { note: r.get(0)?, name: r.get(1)? })).optional()?.unwrap_or_default())
+    let mut q = store.db.prepare_cached("SELECT note, name, color FROM sessions WHERE session_id = ?")?;
+    Ok(q.query_row([session], |r| Ok(Mine { note: r.get(0)?, name: r.get(1)?, color: r.get(2)? })).optional()?.unwrap_or_default())
 }
 
 /// When the user last marked this session's work as reviewed.
