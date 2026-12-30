@@ -187,11 +187,12 @@ dialog .row-actions { margin-top: 8px; }
 
 /* colours */
 .icon-btn[data-tint] { color: var(--tint); }
-.icon-btn[data-tint] .icon { fill: color-mix(in srgb, var(--tint) 35%, transparent); }
-.swatches { display: flex; gap: 8px; margin: 8px 0 4px; }
-.swatches button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 50%; color: var(--dim); }
-.swatches button[data-tint] { border-color: transparent; background: var(--tint); color: light-dark(#fff, #16171a); }
-.swatches .icon { width: 14px; height: 14px; stroke-width: 3; }
+.icon-btn[data-tint] .icon { fill: currentColor; }
+#palette { position: fixed; inset: auto; width: 252px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--text); box-shadow: var(--shadow); }
+#palette:popover-open { display: flex; justify-content: space-between; }
+#palette button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 50%; color: var(--dim); }
+#palette button[data-tint] { border-color: transparent; background: var(--tint); color: light-dark(#fff, #16171a); }
+#palette .icon { width: 14px; height: 14px; stroke-width: 3; }
 .side-row[data-tint] .side-item { background: color-mix(in srgb, var(--tint) 13%, transparent); }
 .side-row[data-tint] .side-item:hover, .side-row[data-tint] .side-item[aria-current] { background: color-mix(in srgb, var(--tint) 26%, transparent); }
 

@@ -47,7 +47,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
   - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
-- **Colors:** press the drop in a project's, group's or session's panel to tint it on the map and in the sidebar. Red, orange and yellow are not offered, because they mark what needs you.
+- **Colors:** press the drop in a project's, group's or session's panel and pick a color to tint it on the map and in the sidebar. The drop shows the current color. Red, orange and yellow are not offered, because they mark what needs you.
 - **Sidebar:** the same projects, groups and sessions as a list. The arrows fold each level.
 - **Archive:** saved sessions and your own notes, searchable. Copy one as Markdown to give another agent the context, show or hide its session on the canvas, or copy the command that resumes it if Claude Code still has the session.
 - **Trash:** what you deleted, and sessions without activity for 7 days. Restore them within 30 days; after that, everything recorded about them is erased. To keep a conversation, save it to the Archive.

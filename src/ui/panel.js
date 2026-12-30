@@ -274,13 +274,26 @@ function heading(key, text, custom, fallback, tip) {
 const deleteButton = (key) => h("button", { className: "icon-btn", title: `Delete this ${kindOf(key)}. It can be restored from the Trash for 30 days`, "aria-label": `Delete this ${kindOf(key)}`, onclick: () => context.remove(key) }, icon("trash"));
 
 const COLORS = ["blue", "teal", "green", "purple", "pink", "gray"];
-let painting = null; // whose colours are open
-const paintButton = (key, color) => h("button", { className: "icon-btn", "data-tint": color, "aria-expanded": String(painting === key), title: `Color this ${kindOf(key)}`, "aria-label": `Color this ${kindOf(key)}`, onclick: () => { painting = painting === key ? null : key; context.redraw(); } }, icon("drop"));
+const titled = (color) => color[0].toUpperCase() + color.slice(1);
+// Outside the panel, which is redrawn while the user chooses. The browser closes it on Esc and on a click elsewhere.
+const palette = h("div", { id: "palette", popover: "auto", role: "group", "aria-label": "Color" });
+const PALETTE_WIDTH = 252; // as in style.css
+document.body.append(palette);
+addEventListener("hashchange", () => palette.hidePopover());
+
+/** A drop in the current color. It opens the colors in a popup. */
+const paintButton = (key, color) => h("button", { className: "icon-btn", "data-tint": color, popoverTargetElement: palette, title: `Color this ${kindOf(key)}${color ? `. It is ${color} now` : ""}`, "aria-label": `Color this ${kindOf(key)}`, onclick: (e) => fill(e.currentTarget, key, color || "") }, icon("drop"));
 /** Red, orange and yellow are missing on purpose: they mean that something needs the user. */
-function swatches(key, color) {
-  if (painting !== key) return null;
-  const pick = (c) => async () => { await api("/colors", { key, color: c }).catch((e) => context.toast(e.message)); context.redraw(); };
-  return h("div", { className: "swatches", role: "group", "aria-label": "Color" }, ["", ...COLORS].map((c) => h("button", { "data-tint": c || null, "aria-pressed": String(c === (color || "")), title: c ? c[0].toUpperCase() + c.slice(1) : "No color", "aria-label": c || "No color", onclick: pick(c) }, c === (color || "") ? icon("check") : !c && icon("x"))));
+function fill(button, key, color) {
+  const at = button.getBoundingClientRect();
+  palette.style.left = Math.max(8, Math.min(innerWidth - PALETTE_WIDTH - 8, at.left + at.width / 2 - PALETTE_WIDTH / 2)) + "px";
+  palette.style.top = at.bottom + 6 + "px";
+  const pick = (c) => async () => {
+    palette.hidePopover();
+    await api("/colors", { key, color: c }).catch((e) => context.toast(e.message));
+    context.redraw();
+  };
+  palette.replaceChildren(...["", ...COLORS].map((c) => h("button", { "data-tint": c || null, "aria-pressed": String(c === color), title: c ? titled(c) : "No color", "aria-label": c ? titled(c) : "No color", onclick: pick(c) }, c === color ? icon("check") : !c && icon("x"))));
 }
 
 /** Saved on Enter or when the user clicks away. Shown when hovering over the name. */
@@ -329,7 +342,7 @@ function renderPlace(key, refresh) {
     h("header", { className: "plain" },
       h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), list.length > 0 && focusButton(key, context.focus(), context.toggleFocus), known(key) && paintButton(key, colorOf(key)), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
       known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
-      known(key) && describing(key), known(key) && swatches(key, colorOf(key))),
+      known(key) && describing(key)),
     h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
       !group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group")),
       groups.map(([g, rows]) => section(g, rows)), loose.length > 0 && section(null, loose),
@@ -384,7 +397,7 @@ export async function render({ session: id, place, view, query }, refresh) {
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
       h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label),
-      heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`), swatches(key, c.color),
+      heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
     h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));

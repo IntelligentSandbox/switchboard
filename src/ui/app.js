@@ -435,7 +435,7 @@ async function listen() {
 // ---------- keyboard ----------
 
 addEventListener("keydown", (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open]")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open], :popover-open")) return;
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
   const r = route();
   const mine = picked(r);
