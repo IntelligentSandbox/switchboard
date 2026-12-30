@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 7] = [V1, V2, V3, V4, V5, V6, V7];
+const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -97,6 +97,16 @@ const V7: &str = "
 ALTER TABLE projects ADD COLUMN color TEXT;
 ALTER TABLE session_groups ADD COLUMN color TEXT;
 ALTER TABLE sessions ADD COLUMN color TEXT;
+";
+
+/// When the user took a session off the map. It stays off until something new happens in it.
+const V8: &str = "ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;";
+
+/// `auto` marks what went to the trash by itself. `touched` is when the user last restored or unhid a session,
+/// which counts as activity.
+const V9: &str = "
+ALTER TABLE trash ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN touched INTEGER;
 ";
 
 pub struct Store {

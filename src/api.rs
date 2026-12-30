@@ -78,7 +78,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/trash/{id}/restore", post(trash_restore))
         .route("/sessions/{id}/restore", post(session_restore))
         .route("/sessions/{id}/unarchive", post(unarchive))
-        .route("/archive/{id}/map", post(archive_map))
+        .route("/archive/{id}/canvas", post(archive_canvas))
         .route("/groups", post(gather))
         .route("/moves", post(shift))
         .route("/positions", post(position))
@@ -96,6 +96,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/pages.js", get(|| async { file(JS, ui!("pages.js")) }))
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
+        .route("/markdown.js", get(|| async { file(JS, ui!("markdown.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
@@ -198,12 +199,12 @@ struct Settings {
     focus_hides: Option<bool>,
     /// Ask before moving something to the trash.
     confirm_delete: Option<bool>,
-    /// "project:1", "group:2" or "session:abc", or "" for no focus.
-    focus: Option<String>,
+    /// Any of "project:1", "group:2" and "session:abc". Empty for no focus.
+    focus: Option<Vec<String>>,
 }
 
 async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
-    if s.focus.as_ref().is_some_and(|f| !f.is_empty() && Key::parse(f).is_none()) {
+    if s.focus.iter().flatten().any(|f| f.contains(['\n', '\r']) || Key::parse(f).is_none()) {
         return Err(Fail(StatusCode::BAD_REQUEST, "unknown focus".into()));
     }
     let flag = |b: bool| if b { "1".to_owned() } else { "0".to_owned() };
@@ -215,7 +216,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("confirm_delete", s.confirm_delete.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
-        ("focus", s.focus),
+        ("focus", s.focus.map(|f| f.join("\n"))),
     ];
     for (k, v) in values {
         if let Some(v) = v {
@@ -308,7 +309,7 @@ async fn trash_restore(State(a): Ctx, Path(id): Path<i64>) -> Reply {
 async fn session_restore(State(a): Ctx, Path(id): Path<String>) -> Reply {
     let ok = {
         let store = a.store();
-        let was = trash::take_out(&store, &id)?;
+        let was = trash::take_out(&store, &id, now())?;
         if was {
             trash::show_until(&store, &id, now() + 86_400_000)?;
         }
@@ -322,13 +323,19 @@ async fn unarchive(State(a): Ctx, Path(id): Path<String>) -> Reply {
     changed_if(&a, ok)
 }
 
-async fn archive_map(State(a): Ctx, Path(id): Path<i64>) -> Reply {
-    let session = archive::show(&a.store(), id)?.ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot go on the map.".into()))?;
+#[derive(Deserialize)]
+struct Canvas {
+    show: bool,
+}
+
+async fn archive_canvas(State(a): Ctx, Path(id): Path<i64>, Json(c): Json<Canvas>) -> Reply {
+    let session = archive::show(&a.store(), id, c.show, now())?
+        .ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot be shown or hidden.".into()))?;
     let _ = changed(&a, Some(&session));
     Ok(Json(json!({"session_id": session})))
 }
 
-/// Says too whether the session itself was deleted.
+/// Says too whether the session itself was deleted, and whether it is on the canvas.
 fn archive_get(a: &App, id: i64) -> Reply {
     let store = a.store();
     let mut v = archive::get(&store, id)?;
@@ -336,6 +343,7 @@ fn archive_get(a: &App, id: i64) -> Reply {
         && let Some(s) = v["session_id"].as_str().map(str::to_owned)
     {
         v["deleted"] = json!(archive::deleted(&store, &s)?);
+        v["on_canvas"] = json!(views::overview(&store, now(), false)?.iter().any(|n| n.session_id == s));
     }
     found(v)
 }

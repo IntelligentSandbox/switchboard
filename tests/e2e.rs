@@ -167,7 +167,7 @@ fn api_rejects_strangers() {
     assert_eq!(d.request("GET", "/api/v1/overview", &[]).0, 401);
     assert_eq!(d.request("GET", "/api/v1/archive", &[]).0, 401);
     assert_eq!(d.request("DELETE", "/api/v1/archive/1", &[]).0, 401);
-    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/theme.js", "/style.css"] {
+    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/markdown.js", "/theme.js", "/style.css"] {
         assert_eq!(d.request("GET", f, &[]).0, 200, "{f}");
     }
     assert_eq!(d.request("GET", "/api/v1/inbox", &[("Authorization", "Bearer wrong")]).0, 401);
@@ -226,14 +226,17 @@ fn archives_by_hand_and_automatically() {
     assert_eq!(d.send("POST", "/api/v1/archive", json!({"session_id": "s"})), (200, json!({"id": v["id"]})));
     let entry = d.get(&one);
     assert_eq!((&entry["body"][1]["text"], &entry["resume"], &entry["deleted"]), (&json!("Second answer"), &json!(null), &json!(null)));
-    assert_eq!(d.send("POST", &format!("{one}/map"), json!({})), (200, json!({"session_id": "s"})));
+    for show in [false, true] {
+        assert_eq!(d.send("POST", &format!("{one}/canvas"), json!({"show": show})), (200, json!({"session_id": "s"})));
+        assert_eq!((&d.get(&one)["on_canvas"], d.get("/api/v1/overview").as_array().unwrap().len()), (&json!(show), show as usize));
+    }
 
     // Deleting the session leaves the copy, which cannot bring it back by itself.
     let (status, t) = d.send("POST", "/api/v1/trash", json!({"key": "session:s"}));
     assert_eq!((status, d.get("/api/v1/overview"), &d.get("/api/v1/trash")[0]["id"]), (200, json!([]), &t["id"]));
     assert_eq!((&d.get(&one)["deleted"], &d.get("/api/v1/sessions/s/card")["trashed"]), (&json!("trash"), &json!(true)));
-    assert_eq!(d.send("POST", &format!("{one}/map"), json!({})).0, 404);
-    assert_eq!((d.get("/api/v1/overview"), d.send("POST", "/api/v1/archive/99/map", json!({})).0), (json!([]), 404));
+    assert_eq!(d.send("POST", &format!("{one}/canvas"), json!({"show": true})).0, 404);
+    assert_eq!((d.get("/api/v1/overview"), d.send("POST", "/api/v1/archive/99/canvas", json!({"show": true})).0), (json!([]), 404));
 
     assert_eq!(d.send("DELETE", &one, json!({})).0, 200);
     assert_eq!(d.get("/api/v1/archive").as_array().unwrap().len(), 1);
@@ -260,11 +263,11 @@ fn sessions_can_be_named_grouped_and_focused() {
     let names = d.get("/api/v1/inbox")["names"].clone();
     assert_eq!((&names["projects"][0]["name"], &names["groups"][0]["name"]), (&json!("Shop"), &json!("Checkout")));
     assert!([node(0), node(1)].iter().any(|n| n["name"] == "Fix tax"));
-    assert_eq!(post("settings", json!({"focus": "group:1"})).0, 200);
-    assert_eq!(d.get("/api/v1/inbox")["focus"], "group:1");
+    assert_eq!(post("settings", json!({"focus": ["group:1", "session:b"]})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], json!(["group:1", "session:b"]));
 
     assert_eq!(post("moves/undo", moved["undo"].clone()).0, 200);
-    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(null)), "an empty group cannot stay focused");
+    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(["session:b"])), "an empty group cannot stay focused");
     let (status, made) = post("groups", json!({"project": "project:1", "sessions": ["a"], "name": "Taxes"}));
     assert_eq!((status, &node(0)["group"].is_null()), (200, &node(1)["group"].is_number()));
     assert_eq!(post("moves/undo", made["undo"].clone()).0, 200);
@@ -293,7 +296,10 @@ fn sessions_can_be_named_grouped_and_focused() {
     assert_eq!(post(&format!("trash/{}/restore", t["id"]), json!({})).0, 200);
     assert_eq!((d.get("/api/v1/overview").as_array().unwrap().len(), post("trash/99/restore", json!({})).0), (2, 404));
     assert_eq!(post("names", json!({"key": "nonsense", "name": "x"})).0, 400);
-    assert_eq!(post("settings", json!({"focus": "/a/path"})).0, 400);
+    assert_eq!(post("settings", json!({"focus": ["project:1", "/a/path"]})).0, 400);
+    assert_eq!(post("settings", json!({"focus": ["session:a\nproject:1"]})).0, 400);
+    assert_eq!(post("settings", json!({"focus": []})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], json!([]));
     assert_eq!(post("moves", json!({"key": "session:a", "to": "group:9"})).0, 409);
 }
 

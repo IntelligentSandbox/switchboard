@@ -384,11 +384,22 @@ pub fn tidy(store: &Store, keep: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-/// Focusing on something that has become empty would hide everything, so that ends the focus.
+/// Everything being focused on, as keys. Stored one per line.
+pub fn focus(store: &Store) -> Result<Vec<String>> {
+    Ok(store.setting("focus")?.unwrap_or_default().lines().map(str::to_owned).collect())
+}
+
+/// Focusing on something that has become empty would hide everything, so that leaves the focus.
 pub fn settle_focus(store: &Store) -> Result<()> {
-    let Some(key) = store.setting("focus")?.as_deref().and_then(Key::parse) else { return Ok(()) };
-    if members(store, &key)?.is_empty() {
-        store.set("focus", "")?;
+    let before = focus(store)?;
+    let mut left = vec![];
+    for f in &before {
+        if let Some(key) = Key::parse(f) && !members(store, &key)?.is_empty() {
+            left.push(f.as_str());
+        }
+    }
+    if left.len() < before.len() {
+        store.set("focus", &left.join("\n"))?;
     }
     Ok(())
 }
@@ -494,11 +505,11 @@ mod tests {
     fn empty_ones_are_forgotten_and_never_stay_focused() {
         let s = three();
         go(&s, "session:b", "session:a");
-        s.set("focus", "group:1").unwrap();
+        s.set("focus", "group:1\nsession:c").unwrap();
         go(&s, "session:b", "project:1");
-        assert_eq!(s.setting("focus").unwrap().as_deref(), Some("group:1"), "one session is still in it");
+        assert_eq!(focus(&s).unwrap(), ["group:1", "session:c"], "one session is still in the group");
         go(&s, "session:a", "new");
-        assert_eq!(s.setting("focus").unwrap().as_deref(), Some(""));
+        assert_eq!(focus(&s).unwrap(), ["session:c"], "only the empty one leaves the focus");
         go(&s, "session:a", "session:c");
         tidy(&s, None).unwrap();
         let n = names(&s).unwrap();

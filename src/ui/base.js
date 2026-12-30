@@ -28,6 +28,7 @@ const PATHS = {
   pause: "M9 6v12M15 6v12",
   moon: "M19 14a8 8 0 1 1-9-10 6.5 6.5 0 0 0 9 10",
   eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5",
+  hide: "M3 3l18 18M10 5.7A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.7M6.5 7.3A17 17 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-1M10 10.3a2.5 2.5 0 0 0 3.6 3.5",
   pencil: "M4 20l1-4L16 5l3 3L8 19z",
   terminal: "M4 6l6 6-6 6M12 18h8",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
@@ -129,6 +130,8 @@ export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.
 export const kindOf = (key) => key.split(":")[0];
 export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: "project:" + n.project });
 export const inside = (key, n) => Object.values(keysOf(n)).includes(key);
+/** Whether the focus leaves a session alone. Without a focus, nothing is held back. */
+export const inFocus = (focus, n) => !focus.length || focus.some((key) => inside(key, n));
 /** A session's name: the user's own, or the start of its first prompt. */
 export const label = (n, max = 80) => n.name || brief(n.goal, max) || "New session";
 export const placeUrl = (key) => `#/${kindOf(key)[0]}/${key.split(":")[1]}`;
@@ -153,9 +156,10 @@ export function renameIn(el, key, value, fallback, done) {
 export function renameButton(key, start) {
   return h("button", { className: "icon-btn", title: `Rename this ${kindOf(key)}. Leave it empty to go back to the default name`, "aria-label": `Rename this ${kindOf(key)}`, onclick: start }, icon("pencil"));
 }
-export function focusButton(key, focus, set) {
-  const on = focus === key;
-  return h("button", { className: "icon-btn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? "Stop focusing" : `Focus on this ${kindOf(key)}. Everything else is held back, except critical approvals`, "aria-label": `Focus on this ${kindOf(key)}`, onclick: () => set({ focus: on ? "" : key }) }, icon("target"));
+/** `focus` lists everything in focus, and `toggle` adds or removes this one. */
+export function focusButton(key, focus, toggle) {
+  const on = focus.includes(key);
+  return h("button", { className: "icon-btn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? `Stop focusing on this ${kindOf(key)}` : focus.length ? `Focus on this ${kindOf(key)} too` : `Focus on this ${kindOf(key)}. Everything else is held back, except critical approvals`, "aria-label": `Focus on this ${kindOf(key)}`, onclick: () => toggle(key) }, icon("target"));
 }
 
 export const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

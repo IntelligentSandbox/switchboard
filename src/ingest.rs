@@ -204,7 +204,9 @@ impl Ingest {
         let id = store.add_event(&d, &x)?;
         // Working in a deleted session again brings it back.
         if d.kind == Kind::Prompt && d.actor == Actor::User {
-            crate::trash::take_out(store, &session)?;
+            crate::trash::take_out(store, &session, ts)?;
+        } else if d.kind != Kind::SessionEnd {
+            crate::trash::wake(store, &session, ts)?;
         }
         if critical {
             out.critical.push(id);

@@ -1,6 +1,6 @@
 // The map: a frame per project, groups inside it, a card per session, and its subagents wired underneath.
 // Everything has a fixed place, so a card can change state without moving.
-import { ago, colorOf, description, folder, go, h, icon, inside, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
+import { ago, colorOf, description, folder, go, h, icon, inFocus, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
 import * as dnd from "./drag.js";
 
 const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18, EMPTY_H = 64;
@@ -155,11 +155,11 @@ export function draw(nodes, shown, { focus, selected }) {
 
   // `keys` is what the piece belongs to, so that dragging one thing takes its parts along.
   const add = (el, ...keys) => pieces.push({ el, keys });
-  const held = (n) => focus && !inside(focus, n);
+  const held = (n) => !inFocus(focus, n);
   for (const b of blocks) {
     const { x, y } = spots.get(b.key);
     const cards = b.parts.flatMap((p) => p.cards.map((c) => c.m.s));
-    add(frame(b.key, x, y, b, focus && focus !== b.key && cards.every(held), selected), b.key);
+    add(frame(b.key, x, y, b, focus.length > 0 && !focus.includes(b.key) && cards.every(held), selected), b.key);
     if (!b.parts.length) add(h("div", { className: "vacant", "data-key": b.key, style: { left: x + PAD + "px", top: y + HEAD + "px", width: W + "px", height: EMPTY_H + "px" } }, size(b.key) ? "Only older sessions" : "Drag sessions here"), b.key);
     for (const p of b.parts) {
       const [px, py] = [x + p.x, y + p.y];

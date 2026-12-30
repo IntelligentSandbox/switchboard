@@ -238,9 +238,15 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
         loop {
             every.tick().await;
             let app = cleaner.clone();
-            let done = tokio::task::spawn_blocking(move || trash::purge(&app.store(), now())).await;
-            if let Ok(Err(e)) = done {
-                eprintln!("sb: could not empty the trash: {e:#}");
+            let done = tokio::task::spawn_blocking(move || {
+                let moved = trash::put_inactive(&app.store(), now())?;
+                if moved > 0 {
+                    let _ = app.updates.send(json!({"type": "change", "session_id": null}));
+                }
+                trash::purge(&app.store(), now())
+            });
+            if let Ok(Err(e)) = done.await {
+                eprintln!("sb: could not tidy the trash: {e:#}");
             }
         }
     });

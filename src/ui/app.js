@@ -1,4 +1,4 @@
-import { ago, anyPlaced, api, auth, brief, colorOf, count, description, focusButton, folder, go, h, headline, icon, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setNames, size, statusOf } from "./base.js";
+import { ago, anyPlaced, api, auth, brief, colorOf, count, description, focusButton, folder, go, h, headline, icon, inFocus, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setNames, size, statusOf } from "./base.js";
 import * as canvas from "./canvas.js";
 import { dragRows, setSpots } from "./drag.js";
 import * as pages from "./pages.js";
@@ -9,7 +9,7 @@ let box = null; // the inbox
 let nodes = [];
 let projects = []; // the ones to show, in order: those with a session, and those the user made
 let current = null; // the session being looked at
-let queueOpen = false;
+let queueOpen = localStorage.getItem("queue") === "open"; // the panel on the left
 let showAll = false;
 let shownOnly = ""; // the focus the map was last cut down to
 let zoomTo = null; // what to move the map to after the next draw
@@ -36,9 +36,10 @@ async function draw(refresh) {
     if (!refresh) await enter(r.session);
     await load();
     sidebar(r);
-    if (!r.session && !r.place) $("panel").hidden = true; // before drawing, so the map gets its full width back
-    const only = box.focus && box.focus_hides ? box.focus : ""; // the map shows nothing else
-    const some = only ? nodes.filter((n) => inside(only, n)) : nodes;
+    if (!r.session && !r.place) $("panel").hidden = true; // both before drawing, so the map knows its width
+    queue(r);
+    const only = box.focus.length > 0 && box.focus_hides; // the map shows nothing else
+    const some = only ? nodes.filter((n) => inFocus(box.focus, n)) : nodes;
     canvas.draw(some, only ? projects.filter((p) => some.some((n) => inside(p, n))) : projects, { focus: box.focus, selected: r.session ? "session:" + r.session : r.place });
     zoom(r);
     next(r);
@@ -47,8 +48,9 @@ async function draw(refresh) {
     else if (projects.length || r.session || r.place) $("page").hidden = true;
     else blank("No agents right now", "Start Claude Code in any project and it appears here. If it does not, check that ", h("code", {}, "sb install"), " has been run.");
     await panel.render(r, refresh);
-    if (only !== shownOnly) canvas.fit();
-    shownOnly = only;
+    const cut = only ? box.focus.join() : "";
+    if (cut !== shownOnly) canvas.fit();
+    shownOnly = cut;
     if (zoomTo) canvas.toFrame(zoomTo);
     else if (!refresh) reveal(r);
     zoomTo = null;
@@ -65,6 +67,11 @@ let pressed = false; // redrawing between press and release would lose the click
 for (const [type, v] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) addEventListener(type, () => { pressed = v; }, true);
 const soon = () => { clearTimeout(timer); timer = setTimeout(() => (pressed ? soon() : draw(true)), 250); };
 const set = async (s) => { await api("/settings", s); draw(true); };
+/** Adds something to the focus or takes it out. Whatever it overlaps with gives way: a group replaces its project, and the other way round. */
+function toggleFocus(key) {
+  const overlaps = (k) => nodes.some((n) => inside(k, n) && inside(key, n));
+  set({ focus: box.focus.includes(key) ? box.focus.filter((k) => k !== key) : [...box.focus.filter((k) => !overlaps(k)), key] });
+}
 
 async function enter(session) {
   if (session === current) return;
@@ -189,20 +196,20 @@ function treeRow(key, list, r, kids) {
   const text = one ? label(one) : name(key);
   const worst = list.map((n) => statusOf(n.status, n.level)).sort((x, y) => ORDER.indexOf(x.tone) - ORDER.indexOf(y.tone))[0];
   const mark = worst ? { ...worst, hint: one ? worst.label : `Most urgent here: ${worst.label.toLowerCase()}` } : { tone: "calm", icon: "folder", hint: size(key) ? "Only older sessions" : "Empty. Drag a session here" };
-  const away = box.focus && !list.some((n) => inside(box.focus, n));
+  const away = box.focus.length > 0 && !list.some((n) => inFocus(box.focus, n));
   const shut = folded.has(key);
   const url = one ? sessionUrl(one.session_id) : placeUrl(key);
   const here = one ? r.session === one.session_id : r.place === key || (shut && list.some((n) => n.session_id === r.session));
   const visit = () => { zoomTo = one ? null : key; location.hash === url ? draw(true) : go(url); };
   const fold = () => { shut ? folded.delete(key) : folded.add(key); localStorage.setItem("folded", JSON.stringify([...folded])); sidebar(route()); };
-  const row = h("div", { className: `side-row ${kind}${one?.group ? " deep" : ""}${away ? " dim" : ""}${box.focus === key ? " focused" : ""}`, "data-key": key, "data-tint": one ? one.color : colorOf(key) },
+  const row = h("div", { className: `side-row ${kind}${one?.group ? " deep" : ""}${away ? " dim" : ""}${box.focus.includes(key) ? " focused" : ""}`, "data-key": key, "data-tint": one ? one.color : colorOf(key) },
     !one && h("button", { className: "twist", style: list.length ? null : { visibility: "hidden" }, "aria-expanded": String(!shut), title: shut ? "Show what is inside" : "Hide what is inside", "aria-label": `${shut ? "Open" : "Close"} ${text}`, onclick: fold }, icon("chevron")),
     h("button", { className: "side-item", onclick: visit, "aria-current": here ? "page" : null },
       h("i", { className: "tile tiny " + mark.tone, title: mark.hint }, icon(mark.icon)),
       h("span", { className: "two", title: one ? sessionTip(one, text) : description(key) }, h("span", {}, text), !one && folder(key) && h("small", { className: "dim" }, folder(key))), !one && h("span", { className: "dim n", title: count(list.length, "session") }, list.length)),
     h("div", { className: "side-tools" },
       kind === "project" && list.length > 0 && h("button", { className: "icon-btn", title: "New group in this project", "aria-label": `New group in ${text}`, onclick: () => { panel.pick(key); visit(); } }, icon("plus")),
-      renameButton(key, () => renameIn(row, key, one ? one.name || "" : renamed(key) ? text : "", text, () => draw(true))), list.length > 0 && focusButton(key, box.focus, set)));
+      renameButton(key, () => renameIn(row, key, one ? one.name || "" : renamed(key) ? text : "", text, () => draw(true))), list.length > 0 && focusButton(key, box.focus, toggleFocus)));
   return [row, !shut && kids];
 }
 
@@ -233,10 +240,15 @@ function newProject() {
 
 /** Always visible while something is held back, whatever is focused. */
 function focusNote() {
-  const one = nodes.find((n) => keysOf(n).session === box.focus);
-  const what = kindOf(box.focus) === "session" ? (one ? label(one, 40) : "one session") : name(box.focus);
-  return h("button", { className: "focus-note", title: "Everything else is held back, except critical approvals. Click to stop focusing", "aria-label": `Stop focusing on ${what}`, onclick: () => set({ focus: "" }) }, icon("target"), h("span", {}, "Only ", what), icon("x"));
+  const all = focusNames();
+  const what = all.length === 1 ? all[0] : count(all.length, box.focus.every((k) => kindOf(k) === "project") ? "project" : "item");
+  return h("button", { className: "focus-note", title: `${all.length > 1 ? `Focused on ${all.join(", ")}. ` : ""}Everything else is held back, except critical approvals. Click to stop focusing`, "aria-label": `Stop focusing on ${what}`, onclick: () => set({ focus: [] }) }, icon("target"), h("span", {}, all.length === 1 ? "Only " : "Focused on ", what), icon("x"));
 }
+const focusNames = () => box.focus.map((key) => {
+  if (kindOf(key) !== "session") return name(key);
+  const one = nodes.find((n) => keysOf(n).session === key);
+  return one ? label(one, 40) : "one session";
+});
 
 function sidebar(r) {
   if ($("side").contains(document.activeElement) && document.activeElement.matches("input")) return;
@@ -252,7 +264,7 @@ function sidebar(r) {
     h("div", { className: "brand" }, h("span", { className: "logo" }, icon("agents")), h("span", {}, "Switchboard")),
     h("nav", {}, item("#/", "grid", "Agents", "The map of everything that is running", box.items.length), item("#/archive", "archive", "Archive", "Saved sessions and notes"), item("#/trash", "trash", "Trash", "What you deleted. It can be restored for 30 days"), item("#/stats", "chart", "Is it helping?", "How often you switch projects, and how fast you get back into one")),
     h("div", { className: "side-title" }, h("span", { title: "Drag a session or group onto a project to move it there, or a session onto a group to add it" }, "Projects"), h("button", { className: "icon-btn", title: "New project. It can stay empty until you drag sessions into it", "aria-label": "New project", onclick: newProject }, icon("plus"))),
-    box.focus && focusNote(),
+    box.focus.length > 0 && focusNote(),
     h("div", { className: "projects" }, projects.map((p) => [p, nodes.filter((n) => inside(p, n))]).map(([p, list]) => treeRow(p, list, r, [groups(list).map(([g, some]) => treeRow(g, some, r, some.map(leaf))), list.filter((n) => !n.group).map(leaf)])), !projects.length && h("p", { className: "dim small" }, "None yet")),
     h("div", { className: "grow" }),
     h("div", { className: "break", title: a.on_break ? "You finished an item, or the timer ran out. Opening a session starts the next stretch" : "Until then only critical approvals may interrupt. Change the length in Settings" },
@@ -270,11 +282,53 @@ function sidebar(r) {
 /** What tells this item apart from others like it. */
 const about = (it) => (it.kind === "approval" ? it.event.detail.command || it.event.detail.path : it.kind === "failure" ? label(it) : "");
 
-/** One item at a time. The rest is a number that opens into a list. */
+/** The item that the keys act on: the open session's, or the first one that has not been skipped. Nothing if it is not on screen. */
+const picked = (r) => (r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && $("queue").offsetWidth) ? box.items[skipped % (box.items.length || 1)] : undefined);
+
+async function openQueue(on) {
+  const used = document.activeElement?.matches(".queue-btn");
+  queueOpen = on;
+  localStorage.setItem("queue", on ? "open" : "");
+  await draw(true);
+  if (used) document.querySelector(".queue-btn")?.focus({ preventScroll: true }); // so that pressing it again works from the keyboard too
+  reveal(route());
+}
+
+/** The whole queue in a panel beside the map, and the box that opens it. */
+function queue(r) {
+  const el = $("queue");
+  const { items, held } = box;
+  const on = onMap(r) && projects.length > 0;
+  el.hidden = !on || !queueOpen;
+  $("queue-box").hidden = !on || queueOpen;
+  // One button in one place: on the map while the queue is closed, and in the corner of the panel while it is open.
+  const button = h("button", { className: "queue-btn", title: queueOpen ? "Close (q)" : "Open the queue: everything waiting for you, in order (q)", "aria-label": `Queue, ${items.length} waiting for you`, "aria-expanded": String(queueOpen), onclick: () => openQueue(!queueOpen) }, icon("list"), items.length > 0 && h("b", {}, items.length));
+  $("queue-box").replaceChildren(el.hidden ? button : "");
+  if (el.hidden) return el.replaceChildren();
+  const now = picked(r);
+  const row = (it) => {
+    const s = statusOf(it.kind, it.level);
+    return h("li", {}, h("a", { href: sessionUrl(it.event.session_id), "aria-current": it === now ? "true" : null },
+      h("span", { className: "tile small " + s.tone, title: s.hint }, icon(s.icon)),
+      h("span", { className: "grow" }, h("small", { className: "dim" }, `${s.label} · ${ago(it.since)}`), h("strong", {}, it.kind === "failure" ? label(it) : headline(it)), it.kind === "approval" && about(it) && h("code", { className: "about" }, about(it)), h("small", { className: "dim" }, name("project:" + it.project)))));
+  };
+  const scroll = el.querySelector("ol")?.scrollTop;
+  const focused = [...el.querySelectorAll("a, button")].indexOf(document.activeElement);
+  el.replaceChildren(...[
+    h("header", {}, button, h("h2", {}, "Queue")),
+    box.focus.length > 0 && h("p", { className: "small dim" }, `Only ${focusNames().join(", ")}.${held ? ` ${count(held, "item")} held back.` : ""}`),
+    box.to_review > box.review_limit && h("p", { className: "small dim" }, `${box.to_review} sessions are waiting for review. Clearing some first keeps this manageable.`),
+    items.length ? h("ol", {}, items.map(row)) : h("div", { className: "none" }, h("span", { className: "tile done" }, icon("check")), h("strong", {}, "Nothing needs you"), box.working > 0 && h("span", { className: "dim small" }, `${count(box.working, "agent")} working`)),
+  ].filter(Boolean));
+  if (scroll) el.querySelector("ol")?.scrollTo(0, scroll);
+  if (focused >= 0) el.querySelectorAll("a, button")[focused]?.focus({ preventScroll: true });
+}
+
+/** One item at a time, unless the queue is open and shows them all. */
 function next(r) {
   const items = box.items;
   const el = $("next");
-  const hide = r.parts.length || (!items.length && !nodes.length);
+  const hide = r.parts.length || queueOpen || (!items.length && !nodes.length);
   el.hidden = !!hide;
   if (hide) return;
   if (!items.length) {
@@ -290,12 +344,7 @@ function next(r) {
       h("span", { className: "tile " + st.tone, title: st.hint }, icon(st.icon)),
       h("a", { className: "grow", href: sessionUrl(top.event.session_id) }, h("div", { className: "small dim" }, `${st.label} · ${name("project:" + top.project)} · ${ago(top.since)}`), h("strong", {}, headline(top)), what && h("code", {}, what)),
       h("button", { className: "primary", onclick: () => go(sessionUrl(top.event.session_id)) }, "Open", h("kbd", {}, "↵")),
-      items.length > 1 && h("button", { className: "more", title: "Everything else waiting for you, in order. Press n to skip to the next one", "aria-label": `${items.length - 1} more waiting`, "aria-expanded": String(queueOpen), onclick: () => { queueOpen = !queueOpen; next(route()); } }, `+${items.length - 1}`)),
-    queueOpen && items.length > 1 ? h("div", { className: "queue" },
-      box.to_review > box.review_limit && h("p", { className: "small dim" }, `${box.to_review} sessions are waiting for review. Clearing some first keeps this manageable.`),
-      items.filter((_, j) => j !== i).map((it) => { const s = statusOf(it.kind, it.level); return h("a", { href: sessionUrl(it.event.session_id) }, h("span", { className: "tile small " + s.tone, title: s.label }, icon(s.icon)), h("span", { className: "grow" }, headline(it), about(it) && [" ", h("span", { className: "dim" }, about(it))]), h("span", { className: "dim small" }, `${name("project:" + it.project)} · ${ago(it.since)}`)); }),
-      box.held > 0 && h("p", { className: "small dim" }, `${box.held} held by focus`)) : "",
-  );
+      items.length > 1 && h("button", { className: "more", title: "Open the queue to see everything else waiting for you (q). Press n to skip to the next one", "aria-label": `${items.length - 1} more waiting. Open the queue`, onclick: () => openQueue(true) }, `+${items.length - 1}`)));
 }
 
 /** The tab title changes only for critical items, or for everything during a break. */
@@ -313,7 +362,7 @@ function zoom(r) {
     h("button", { className: "text-btn" + (editing ? " on" : ""), title: "Arrange sessions into groups and projects (e).\nOr hold Alt (Option on a Mac) while you drag, without turning this on", "aria-pressed": String(editing), onclick: () => arrange(!editing) }, icon(editing ? "check" : "move"), editing ? "Done" : "Edit"),
     button("plus", "Zoom in", () => canvas.zoomBy(1.25)), button("minus", "Zoom out", () => canvas.zoomBy(0.8)), button("fit", "Fit everything (0)", () => canvas.fit()),
     anyPlaced() && h("button", { className: "text-btn", title: "Put all projects back into neat rows. Groups and names stay as they are", onclick: () => place([], "Tidied up. ", true) }, icon("grid"), "Tidy up"),
-    h("button", { className: "text-btn", title: showAll ? "Show only the last day and what still needs you" : "Add sessions from before the last day", "aria-pressed": String(showAll), onclick: () => { showAll = !showAll; draw(true).then(() => canvas.fit()); } }, showAll ? "Hide older" : "Show older")].filter(Boolean));
+    h("button", { className: "text-btn", title: showAll ? "Show only sessions that need you or were active in the last day" : "Also show sessions that are closed, hidden or quiet for more than a day", "aria-pressed": String(showAll), onclick: () => { showAll = !showAll; draw(true).then(() => canvas.fit()); } }, showAll ? "Show recent" : "Show all")].filter(Boolean));
 }
 
 function arrange(on) {
@@ -341,7 +390,7 @@ function toast(text, sticky) {
 }
 
 // A wider panel can cover the open session's card, so bring it back into view.
-panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, move, gather, set, toast, nodes: () => nodes, focus: () => box.focus, redraw: () => draw(true) });
+panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, move, gather, set, toast, nodes: () => nodes, focus: () => box.focus, toggleFocus, redraw: () => draw(true) });
 canvas.setup({ move, place, remove });
 dragRows($("side"), { drop: (key, to, e) => move(key, to, canvas.spotAt(e)), text: (key) => { const n = nodes.find((n) => keysOf(n).session === key); return n ? label(n, 40) : name(key); } });
 pages.setup({ refresh: () => pages.render(route().parts[0], box, true), set, setNotify, allowed, toast, visit, redraw: () => draw(true) });
@@ -386,26 +435,27 @@ async function listen() {
 // ---------- keyboard ----------
 
 addEventListener("keydown", (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open]")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open], :popover-open")) return;
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
   const r = route();
-  const top = box.items[skipped % (box.items.length || 1)];
-  const mine = r.session ? box.items.find((i) => i.event.session_id === r.session) : top;
-  if (e.key === "Escape" && (r.parts.length || queueOpen)) { queueOpen = false; r.parts.length ? go("#/") : next(r); }
+  const mine = picked(r);
+  if (e.key === "Escape" && r.parts.length) go("#/");
+  else if (e.key === "Escape" && canvas.isEditing()) arrange(false);
+  else if (e.key === "Escape" && queueOpen) openQueue(false);
+  else if (e.key === "q" && onMap(r) && projects.length) openQueue(!queueOpen);
   else if (e.key === "t" && r.session) go(sessionUrl(r.session, r.view === "timeline" ? "" : "timeline"));
-  else if (e.key === "Enter" && !r.parts.length && top && !e.target.matches("a, button, summary")) go(sessionUrl(top.event.session_id));
-  else if (e.key === "n" && !r.parts.length && box.items.length > 1) { skipped++; next(r); }
+  else if (e.key === "Enter" && !r.session && mine && !e.target.matches("a, button, summary")) go(sessionUrl(mine.event.session_id));
+  else if (e.key === "n" && !r.session && mine && box.items.length > 1) { skipped++; next(r); queue(r); $("queue").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" }); }
   else if (e.key === "d" && mine && onMap(r) && !r.view) clear(mine);
   else if (e.key === "0" && onMap(r)) canvas.fit();
   else if (e.key === "e" && onMap(r) && projects.length) arrange(!canvas.isEditing());
-  else if (e.key === "Escape" && canvas.isEditing()) arrange(false);
   else return;
   e.preventDefault();
 });
 
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // a new address was pasted into this tab
-  queueOpen = false; if (!$("toast").dataset.sticky) toast("");
+  if (!$("toast").dataset.sticky) toast("");
   draw();
 });
 setInterval(() => { if (!document.hidden && !route().session) soon(); }, 60_000); // keeps "5 min" and the break ring honest

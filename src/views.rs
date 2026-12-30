@@ -88,17 +88,16 @@ pub struct Inbox {
     /// Finished work waiting for review, in all projects.
     pub to_review: usize,
     pub review_limit: usize,
-    /// The project, group or session being focused on.
-    pub focus: Option<String>,
+    /// The projects, groups and sessions being focused on. Empty if there is no focus.
+    pub focus: Vec<String>,
 }
 
 pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
-    let focus = store.setting("focus")?.filter(|f| !f.is_empty());
-    build_inbox(store, now, focus, false)
+    build_inbox(store, now, crate::layout::focus(store)?, false)
 }
 
 /// Deleted sessions count only with `deleted`, except for critical approvals.
-fn build_inbox(store: &Store, now: i64, focus: Option<String>, deleted: bool) -> Result<Inbox> {
+fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Result<Inbox> {
     let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
     let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
@@ -148,8 +147,9 @@ fn build_inbox(store: &Store, now: i64, focus: Option<String>, deleted: bool) ->
     let is_critical = |i: &InboxItem| i.kind == "approval" && i.level == Level::Critical;
     let to_review = items.iter().filter(|i| i.kind == "finished").count();
     let before = items.len();
-    if let Some(key) = focus.as_deref().and_then(Key::parse) {
-        items.retain(|i| is_critical(i) || key.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place));
+    let keys: Vec<Key> = focus.iter().filter_map(|f| Key::parse(f)).collect();
+    if !keys.is_empty() {
+        items.retain(|i| is_critical(i) || keys.iter().any(|k| k.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place)));
     }
     let held = before - items.len();
     items.sort_by_key(|i| (!is_critical(i), current.is_none() || i.place.project != current, i.since));
@@ -268,17 +268,29 @@ pub struct AgentNode {
     pub status: &'static str,
 }
 
-/// Sessions worth drawing: those that need the user or were active in the last day. `all` adds older ones.
+/// Whether the user took it off the map and nothing has happened since that they would want to see.
+fn hidden(store: &Store, session: &str) -> Result<bool> {
+    let mut q = store.db.prepare_cached(
+        "SELECT NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id AND e.ts > s.hidden_at
+           AND (kind IN ('approval_requested', 'question_asked') OR (agent_id IS NULL AND kind IN ('prompt', 'turn_end'))))
+         FROM sessions s WHERE session_id = ? AND hidden_at IS NOT NULL",
+    )?;
+    Ok(q.query_row([session], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// Sessions worth drawing: those that need the user, were active in the last day or were put there, except the
+/// ones the user hid. `all` adds the rest.
 pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
-    for i in build_inbox(store, now, None, false)?.items {
+    for i in build_inbox(store, now, vec![], false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
     let mut out = vec![];
     for s in sessions(store)? {
         let need = needs.remove(&s.session_id);
-        if need.is_none() && !all && s.shown_until <= now && (s.ended || now - s.last_seen > DAY) {
+        let old = need.is_none() && s.shown_until <= now && (s.ended || now - s.last_seen > DAY);
+        if !all && (old || hidden(store, &s.session_id)?) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
@@ -443,7 +455,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         .collect();
 
     // A card shows its needs whatever the focus is.
-    let needs: Vec<InboxItem> = build_inbox(store, now, None, true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let needs: Vec<InboxItem> = build_inbox(store, now, vec![], true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
     let status = match needs.first() {
         Some(n) => n.kind,
         None => phase(store, session, last.ts, now)?,
@@ -852,6 +864,9 @@ pub mod tests {
         assert_eq!(s.setting("focus").unwrap().as_deref(), Some("project:2"));
         s.set("focus", "session:new-other").unwrap();
         assert_eq!(order(&s), ["critical", "new-other"]);
+        s.set("focus", "project:2\nsession:new-other").unwrap();
+        assert_eq!(order(&s), ["critical", "current", "new-other"], "several can be in focus");
+        assert_eq!(inbox(&s, 5000).unwrap().held, 1);
         crate::layout::shift(&s, &Key::Session("old-other".into()), "session:new-other").unwrap();
         s.set("focus", "group:1").unwrap();
         assert_eq!(order(&s), ["critical", "old-other", "new-other"]);

@@ -73,9 +73,48 @@ Three separate interfaces, so a tool can implement any subset:
 - Key sessions by harness session ID, never by pane ID. A pane is an optional attribute, since sessions can move or have no pane.
 - Building both herdr and tmux adapters is the test that `TerminalControl` is general. Add no other abstraction for the multiplexer until it exists.
 
+### Chat through the multiplexer
+
+Planned for M4. In the session panel, the **Now** tab gets a chat below the re-entry card, so I can talk to that session, and answer whatever it asks, without finding its terminal. Messages go through the multiplexer. Answers go through the harness's hooks, so they also work without one.
+
+- **Layout:** the latest exchange and a text box. Earlier messages open in place, and tool calls stay in the timeline. The card above still fits without scrolling.
+- **Sending:** the daemon passes my message to the session's pane with `send_text`, as if I had typed it there. A message with several lines arrives as one prompt.
+- **Receiving:** both sides of the chat come from the event log, never from reading the terminal screen. So it also shows what I typed in the terminal, and works the same for every multiplexer.
+- **Delivery:** a message shows as "sending" until the harness reports it as a prompt. If that does not happen, say so and keep the text. Never resend automatically, because it could arrive twice.
+- **Finding the pane:** the shim reports the pane it runs in, if there is one. Check that the pane still runs that session before each send. If unsure, do not send.
+- **No multiplexer, or the session has ended:** the chat stays readable. Instead of the text box, it says why I cannot send. Requests can still be answered while the session runs.
+
+**Answering requests.** When the session waits for me, the request appears in the chat, and its controls take the place of the text box:
+
+| The agent wants | What I can do in the chat |
+|---|---|
+| Approval for an action | Allow, or deny with an optional reason that the agent sees. Critical actions need a second confirmation |
+| Answers to its questions | Pick one or several options, or write my own answer. Several questions are sent together |
+| Approval of a plan | Read the whole plan, then approve it, or send it back with what to change |
+| A form from an MCP server | Fill it in, decline or cancel |
+| Nothing: it finished, or stopped on an error | Write the next message, such as "continue". This one needs the multiplexer |
+
+- An answer is the return value of the waiting hook, tied to that one request. It is never typed into the terminal, where it could land on a different prompt.
+- The terminal prompt stays usable, and the first answer wins. If I answered there, the chat says so and removes the controls.
+- The text box is off while a request is open, because typed text could accept it. The daemon checks again just before sending a message. "No, do this instead" is a denial with a reason.
+- If several requests are open, for example from subagents, show them one at a time, oldest first but critical ones before the rest, each with who asked.
+- Whatever a hook cannot answer says so and offers to jump to the pane. Never guess with keystrokes.
+- The rules under Approvals apply to all of these.
+
+This changes the shim: for requests, it waits for my answer instead of returning at once, and its hook needs a longer timeout than today's 5 seconds. If the daemon is down or the time runs out, it returns nothing and the terminal prompt stays open.
+
+To answer before building it. M0 already showed that allowing and denying a command works this way:
+1. Can a `PermissionRequest` hook answer `AskUserQuestion` and `ExitPlanMode` while the terminal prompt stays usable? The docs say it can return the answers; also try my own text, several options, and sending a plan back.
+2. Does an MCP form (`Elicitation` hook) appear in the terminal while the hook waits? If not, waiting would block the terminal, so leave forms to the terminal.
+3. Do approvals for file edits and MCP tools behave like those for commands? M0 did not test them.
+4. What can Codex answer through its hooks? The UI hides what it cannot.
+5. With each multiplexer, can the shim tell which pane it runs in?
+6. Is a message sent while the agent is working queued, or does it interrupt?
+7. Can a permission prompt open between the last check and the send, and take the text as its answer? If that cannot be ruled out, only allow sending when the agent has finished its turn.
+
 ### Event model
 
-Append-only, except that a session's events are erased 30 days after I delete it (see Trash). Everything in the UI is derived from it.
+Append-only, except that a session's events are erased after 30 days in the Trash (see there). Everything in the UI is derived from it.
 
     Event { id, host_id, harness, session_id, agent_id?, parent_agent_id?, turn_id?,
             tool_call_id?, ts, kind, actor, category, summary, risk, detail,
@@ -102,11 +141,15 @@ Include `host_id` from day one, even though v1 is single-machine.
 
 Graphical first: a view shows shapes, states and counts, and text waits one click away. Anything unfamiliar explains itself on hover.
 
+Messages are shown as formatted Markdown, or as written if I choose that in Settings. The formatter builds elements itself and never HTML, because messages are untrusted. Only web and mail links can be clicked.
+
 1. **Map (home).** A frame per project, groups inside it, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
-2. **Next up.** One item at a time above the map, with a count of the rest and the full list one click away. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
+2. **Next up.** One item at a time above the map, with a count of the rest. A box at the top left of the map shows the size of the queue and opens all of it in a panel on the left, which replaces the bar while it is open. The box stays in the same place, as the corner of the panel, so the same click closes it. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
 3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
+
+   From M4, a chat below the card lets me message the session and answer its requests (see Chat through the multiplexer).
 4. **Current state.** What the agent is likely working from now (see Agent state).
 5. **Archive** and **Trash**, each on its own page (see below).
 6. **Changes** (M3). Entity-level diff, with the line diff one click away.
@@ -152,7 +195,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 | Never notified, waits in the inbox | finished work, progress |
 
 - Notifications are off until I turn them on, separately for critical approvals and for breaks.
-- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on a project, group or session holds everything else except critical items. The map fades what is held, or hides it if I choose that in Settings.
+- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on one or more projects, groups or sessions holds everything else except critical items. A group and its own project are never both in focus: the one I chose last replaces the other. The map fades what is held, or hides it if I choose that in Settings.
 - A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
 - Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
 
@@ -227,8 +270,8 @@ A place to keep sessions and context, because harnesses delete old transcripts.
 - One entry per session. Saving again updates it and keeps a title I changed.
 - The archive button in a session's panel saves it or takes it out. Taking it out can be undone for 30 days, because it may be the only copy left.
 - Deleting an entry on the Archive page removes its contents for good. Automatic saving does not bring either back. The event log is separate and stays.
-- "Show on the map" goes to a saved session on the map and keeps it there until I delete it. It does not need the harness's own session, since the map is drawn from the event log.
-- If the session itself was deleted, the entry is only something to read: it cannot go on the map or be updated. While the session is in the Trash, it can be restored from there.
+- "Hide from canvas" takes a saved session off the map until I prompt it, it finishes or it asks for something. What it already waits for stays in the queue, and "Show all" on the map still lists it. "Unhide from canvas" puts it back, however old it is, until I hide it or it goes to the Trash. Neither leaves the page. Unhiding does not need the harness's own session, since the map is drawn from the event log.
+- If the session itself was deleted, the entry is only something to read: it cannot be shown, hidden or updated. While the session is in the Trash, it can be restored from there.
 - An entry says whether the harness still has the session, and if so offers the command to resume it.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
 
@@ -238,7 +281,8 @@ Deleting a project, group or session hides its sessions. It never touches the ha
 
 - A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
 - One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
-- After 30 days the events, raw payloads, names and notes are erased.
+- A session without activity for 14 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 14 days again.
+- After 30 days in the Trash the events, raw payloads, names and notes are erased.
 - Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 
 ## Context handoff
@@ -286,6 +330,7 @@ Hooks run where the agent runs, so every machine that runs agents needs `sb` ins
 
 - The harness's permission rules stay in force. Switchboard only relays my decision.
 - Show the exact command, working directory, stated intent and matched rules.
+- Questions, plans and forms are answered the same way (see Chat through the multiplexer).
 - A decision applies to one tool call ID. No bulk approval, no "always allow" in v1.
 - On timeout, daemon crash or disconnect, fall back to the harness's own prompt. Never default to allow.
 - Critical actions need a second confirmation.
@@ -317,8 +362,8 @@ If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal"
 
 **First public release here,** as an installable package. See Adoption.
 
-**M4: respond.** Approve or deny from the inbox; reply and jump-to-pane through the herdr and tmux adapters.
-*Done when:* tests cover timeout, double answer, stale approval and daemon crash, and none of them results in an allow.
+**M4: respond.** Answer approvals, questions, plans and forms from the inbox or the session's chat; message a session from its panel, and jump to its pane, through the herdr and tmux adapters (see Chat through the multiplexer).
+*Done when:* tests cover timeout, double answer, stale approval, daemon crash and a chat message sent as a permission prompt opens, and none of them results in an allow. Every kind of request in the table can be answered from the chat, or clearly points to the terminal. A chat message reaches the right session once, or I am told that it did not.
 
 **M5: multiple machines.** Hub and forwarding as described above. Hosts spool events while offline and resume by sequence number.
 *Done when:* agents on two machines appear in one inbox, I can answer either, and dropping the network loses no events and approves nothing.
