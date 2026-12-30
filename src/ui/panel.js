@@ -259,7 +259,7 @@ let wide = null; // the user's choice, or null to follow the view: the line need
 const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
 
 /** Where something is, from the outside in. */
-const crumbs = (keys, here) => [keys.filter(Boolean).map((k) => [h("a", { href: placeUrl(k), title: `Open this ${kindOf(k)}` }, name(k)), h("span", { className: "slash", "aria-hidden": "true" }, "›")]), h("span", {}, here)];
+const crumbs = (keys, here) => h("div", { className: "path" }, keys.filter(Boolean).map((k) => [h("a", { href: placeUrl(k), title: `Open this ${kindOf(k)}: ${name(k)}` }, name(k)), h("span", { className: "slash", "aria-hidden": "true" }, "›")]), h("span", {}, here));
 const close = () => h("a", { className: "icon-btn", href: "#/", title: "Close (Esc)", "aria-label": "Close" }, icon("x"));
 function heading(key, text, custom, fallback, tip) {
   const el = h("h1", {}, h("span", { title: tip }, text), " ", renameButton(key, () => renameIn(el, key, custom, fallback, context.redraw)));
@@ -322,7 +322,7 @@ function renderPlace(key, refresh) {
   panel.hidden = false;
   panel.replaceChildren(
     h("header", { className: "plain" },
-      h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), h("span", { className: "grow" }), list.length > 0 && focusButton(key, context.focus(), context.set), known(key) && paintButton(key, colorOf(key)), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
+      h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), list.length > 0 && focusButton(key, context.focus(), context.toggleFocus), known(key) && paintButton(key, colorOf(key)), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
       known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
       known(key) && describing(key), known(key) && swatches(key, colorOf(key))),
     h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
@@ -372,12 +372,13 @@ export async function render({ session: id, place, view, query }, refresh) {
   panel.hidden = false;
   panel.replaceChildren(
     h("header", {},
-      h("div", { className: "crumbs" }, crumbs([c.project && "project:" + c.project, c.group && "group:" + c.group], "Session"), (view || !c.needs.length) && h("span", { className: "chip " + st.tone }, icon(st.icon), st.label), h("span", { className: "grow" }),
-        focusButton(key, context.focus(), context.set), paintButton(key, c.color),
+      h("div", { className: "crumbs" }, crumbs([c.project && "project:" + c.project, c.group && "group:" + c.group], "Session"),
+        focusButton(key, context.focus(), context.toggleFocus), paintButton(key, c.color),
         h("button", { className: "icon-btn" + (c.archived ? " on" : ""), "aria-pressed": String(!!c.archived), title: c.archived ? "Saved in the Archive. Click to take it out" : "Save this session to the Archive", "aria-label": "Save to the Archive", onclick: () => context.archive(id, !c.archived) }, icon("archive")),
         !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
+      h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`), swatches(key, c.color),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("p", { className: "quote" }, goal), c.latest_ask && [h("h4", {}, "Latest ask"), h("p", { className: "quote" }, c.latest_ask.text)]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),

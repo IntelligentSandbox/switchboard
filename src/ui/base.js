@@ -129,6 +129,8 @@ export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.
 export const kindOf = (key) => key.split(":")[0];
 export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: "project:" + n.project });
 export const inside = (key, n) => Object.values(keysOf(n)).includes(key);
+/** Whether the focus leaves a session alone. Without a focus, nothing is held back. */
+export const inFocus = (focus, n) => !focus.length || focus.some((key) => inside(key, n));
 /** A session's name: the user's own, or the start of its first prompt. */
 export const label = (n, max = 80) => n.name || brief(n.goal, max) || "New session";
 export const placeUrl = (key) => `#/${kindOf(key)[0]}/${key.split(":")[1]}`;
@@ -153,9 +155,10 @@ export function renameIn(el, key, value, fallback, done) {
 export function renameButton(key, start) {
   return h("button", { className: "icon-btn", title: `Rename this ${kindOf(key)}. Leave it empty to go back to the default name`, "aria-label": `Rename this ${kindOf(key)}`, onclick: start }, icon("pencil"));
 }
-export function focusButton(key, focus, set) {
-  const on = focus === key;
-  return h("button", { className: "icon-btn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? "Stop focusing" : `Focus on this ${kindOf(key)}. Everything else is held back, except critical approvals`, "aria-label": `Focus on this ${kindOf(key)}`, onclick: () => set({ focus: on ? "" : key }) }, icon("target"));
+/** `focus` lists everything in focus, and `toggle` adds or removes this one. */
+export function focusButton(key, focus, toggle) {
+  const on = focus.includes(key);
+  return h("button", { className: "icon-btn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? `Stop focusing on this ${kindOf(key)}` : focus.length ? `Focus on this ${kindOf(key)} too` : `Focus on this ${kindOf(key)}. Everything else is held back, except critical approvals`, "aria-label": `Focus on this ${kindOf(key)}`, onclick: () => toggle(key) }, icon("target"));
 }
 
 export const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

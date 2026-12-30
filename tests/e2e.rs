@@ -260,11 +260,11 @@ fn sessions_can_be_named_grouped_and_focused() {
     let names = d.get("/api/v1/inbox")["names"].clone();
     assert_eq!((&names["projects"][0]["name"], &names["groups"][0]["name"]), (&json!("Shop"), &json!("Checkout")));
     assert!([node(0), node(1)].iter().any(|n| n["name"] == "Fix tax"));
-    assert_eq!(post("settings", json!({"focus": "group:1"})).0, 200);
-    assert_eq!(d.get("/api/v1/inbox")["focus"], "group:1");
+    assert_eq!(post("settings", json!({"focus": ["group:1", "session:b"]})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], json!(["group:1", "session:b"]));
 
     assert_eq!(post("moves/undo", moved["undo"].clone()).0, 200);
-    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(null)), "an empty group cannot stay focused");
+    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(["session:b"])), "an empty group cannot stay focused");
     let (status, made) = post("groups", json!({"project": "project:1", "sessions": ["a"], "name": "Taxes"}));
     assert_eq!((status, &node(0)["group"].is_null()), (200, &node(1)["group"].is_number()));
     assert_eq!(post("moves/undo", made["undo"].clone()).0, 200);
@@ -293,7 +293,10 @@ fn sessions_can_be_named_grouped_and_focused() {
     assert_eq!(post(&format!("trash/{}/restore", t["id"]), json!({})).0, 200);
     assert_eq!((d.get("/api/v1/overview").as_array().unwrap().len(), post("trash/99/restore", json!({})).0), (2, 404));
     assert_eq!(post("names", json!({"key": "nonsense", "name": "x"})).0, 400);
-    assert_eq!(post("settings", json!({"focus": "/a/path"})).0, 400);
+    assert_eq!(post("settings", json!({"focus": ["project:1", "/a/path"]})).0, 400);
+    assert_eq!(post("settings", json!({"focus": ["session:a\nproject:1"]})).0, 400);
+    assert_eq!(post("settings", json!({"focus": []})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], json!([]));
     assert_eq!(post("moves", json!({"key": "session:a", "to": "group:9"})).0, 409);
 }
 

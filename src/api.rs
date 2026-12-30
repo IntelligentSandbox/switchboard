@@ -198,12 +198,12 @@ struct Settings {
     focus_hides: Option<bool>,
     /// Ask before moving something to the trash.
     confirm_delete: Option<bool>,
-    /// "project:1", "group:2" or "session:abc", or "" for no focus.
-    focus: Option<String>,
+    /// Any of "project:1", "group:2" and "session:abc". Empty for no focus.
+    focus: Option<Vec<String>>,
 }
 
 async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
-    if s.focus.as_ref().is_some_and(|f| !f.is_empty() && Key::parse(f).is_none()) {
+    if s.focus.iter().flatten().any(|f| f.contains(['\n', '\r']) || Key::parse(f).is_none()) {
         return Err(Fail(StatusCode::BAD_REQUEST, "unknown focus".into()));
     }
     let flag = |b: bool| if b { "1".to_owned() } else { "0".to_owned() };
@@ -215,7 +215,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("confirm_delete", s.confirm_delete.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
-        ("focus", s.focus),
+        ("focus", s.focus.map(|f| f.join("\n"))),
     ];
     for (k, v) in values {
         if let Some(v) = v {

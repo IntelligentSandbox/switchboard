@@ -142,7 +142,7 @@ Include `host_id` from day one, even though v1 is single-machine.
 Graphical first: a view shows shapes, states and counts, and text waits one click away. Anything unfamiliar explains itself on hover.
 
 1. **Map (home).** A frame per project, groups inside it, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
-2. **Next up.** One item at a time above the map, with a count of the rest and the full list one click away. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
+2. **Next up.** One item at a time above the map, with a count of the rest. A box at the top left of the map shows the size of the queue and opens all of it in a panel on the left, which replaces the bar while it is open. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
 3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
@@ -193,7 +193,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 | Never notified, waits in the inbox | finished work, progress |
 
 - Notifications are off until I turn them on, separately for critical approvals and for breaks.
-- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on a project, group or session holds everything else except critical items. The map fades what is held, or hides it if I choose that in Settings.
+- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on one or more projects, groups or sessions holds everything else except critical items. A group and its own project are never both in focus: the one I chose last replaces the other. The map fades what is held, or hides it if I choose that in Settings.
 - A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
 - Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
 

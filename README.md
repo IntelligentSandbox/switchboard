@@ -42,6 +42,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 
 - **Map:** a frame per project, optional groups inside it, a card per session, and its subagents wired underneath. Colour, icon and label show who is working and who is stuck.
 - **Next up:** the one thing to deal with now, above the map. Critical approvals come first, then the current project (the last one you opened), then the rest by waiting time.
+- **Queue:** the box at the top left of the map counts everything waiting for you. Press it to see it all in a panel beside the map, in place of **Next up**.
 - **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count.
   - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
@@ -58,7 +59,7 @@ Hover over anything unfamiliar for an explanation.
 
 | A session: what it needs, and what changed | Its timeline, with subagents branching off |
 |---|---|
-| ![A session's panel showing a critical approval](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
+| ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
 
 **Arranging:** each folder starts as its own project. Press `+` beside **Projects** in the sidebar to make an empty one, which stays until you delete it. To group sessions, press **New group** in a project's panel (or `+` beside it in the sidebar) and tick the sessions. Or drag. In the sidebar you can drag at any time; on the map, press **Edit** first or hold `Option` (`Alt`).
 
@@ -70,11 +71,11 @@ Hover over anything unfamiliar for an explanation.
 | a session or group | empty space on the map | a new project |
 | a project (map only) | anywhere on the map | it stays there, lined up with its neighbours; any it would cover move down |
 
-**Tidy up**, beside the zoom buttons, puts moved projects back into neat rows. Every move can be undone. Click a project, group or session to rename it or to focus on it. Focus holds everything else back, except critical approvals.
+**Tidy up**, beside the zoom buttons, puts moved projects back into neat rows. Every move can be undone. Click a project, group or session to rename it or to focus on it. Focus holds everything else back, except critical approvals. You can focus on several at once.
 
 **Deleting:** hover over a project, group or session on the map and press the trash button, or use the one in its panel. It leaves the map but keeps running: deleting does not touch Claude Code's own session. It comes back by itself if you prompt it again, and critical approvals always show. The Trash and the Archive are separate, so a saved copy survives deleting.
 
-Keys: `Enter` open, `n` next item, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
+Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
 
 **Interruptions:** notifications for critical approvals start off. Turn them on in Settings; they need a Switchboard tab open. Everything else waits for a break: when you finish an item, or every 25 minutes.
 
