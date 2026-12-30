@@ -14,13 +14,15 @@ It records what Claude Code reports through its hooks and shows it in a local we
 You need macOS, [Claude Code](https://code.claude.com) and [Rust](https://rustup.rs) 1.89 or newer.
 
     make install    # builds sb, shows the exact change to ~/.claude/settings.json, then asks
-    make start      # runs the daemon in the background and prints the address to open
+    make start      # runs the daemon in the background
+    sb open         # opens the page in your browser
 
 Start a new Claude Code session and it appears on the map. Sessions that were already open do not.
 
 | Command | What it does |
 |---|---|
-| `make status` | Says whether the daemon is running and prints the address again |
+| `sb open` | Opens the page. For a browser that is not your default, `sb open --print` shows the address. Do not share it: it contains the token that protects your data |
+| `make status` | Says whether the daemon is running |
 | `make stop` | Stops the daemon |
 | `make install restart` | Updates after you pull a new version |
 | `make uninstall` | Restores your Claude Code settings and removes `sb`. Your data stays in `~/.switchboard` |
@@ -33,7 +35,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
     sb install
     sb daemon       # stays in the foreground; Ctrl-C stops it
 
-`sb url` prints the address, and `sb uninstall` restores your settings.
+`sb uninstall` restores your settings.
 </details>
 
 **Your settings are backed up.** `sb install` saves a copy in `~/.switchboard/claude-settings.before-install.json`, and `sb uninstall` puts it back. If you edited the settings in between, uninstall removes only Switchboard's hooks and keeps the copy.

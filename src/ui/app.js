@@ -56,7 +56,7 @@ async function draw(refresh) {
     zoomTo = null;
     keepTip();
   } catch (e) {
-    if (e.status === 401) blank("This browser is not signed in", "Run ", h("code", {}, "sb url"), " in a terminal and open the address it prints.");
+    if (e.status === 401) blank("This browser is not signed in", "Run ", h("code", {}, "sb open"), " in a terminal. If that opens another browser, paste the address from ", h("code", {}, "sb open --print"), " here.");
     else if (e.status === 404) go("#/");
     else toast(e.message);
   }
