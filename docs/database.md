@@ -1,0 +1,68 @@
+# The database
+
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 9. The schema itself is in `src/store.rs`.
+
+There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
+
+```mermaid
+erDiagram
+    raw ||--o{ events : "is the source of"
+    sessions |o--o{ events : "arranges"
+    projects |o--o{ session_groups : "contains"
+    session_groups |o--o{ sessions : "contains"
+    projects |o--o{ sessions : "contains"
+    trash |o--o{ sessions : "holds"
+    sessions |o--o| archive : "is saved as"
+```
+
+Times are Unix milliseconds. Yes/no values are 1 or 0. A session's id is the one its agent gave it.
+
+## What the agents did
+
+| Table | One row is | Worth knowing |
+|---|---|---|
+| `raw` | One message from an agent's hook, as JSON | Known secret formats are removed first. This is most of the file's size |
+| `events` | One thing that happened, such as a prompt, a command or a finished turn | The canvas, queue and timeline come from here. A trigger blocks changes to a row |
+| `texts` | One message the agent wrote | Arrives in pieces, which are joined as they come in |
+| `stated` | The reason the agent gave for one tool call | Copied from the agent's own transcript |
+| `rechecked` | The new risk of a waiting request, after you changed the rules | Kept apart because events never change |
+
+The main columns of `events`:
+
+| Column | Meaning |
+|---|---|
+| `kind` | What happened: `prompt`, `tool_start`, `approval_requested`, `turn_end`… |
+| `actor`, `category` | Who did it (`user`, `agent`, `subagent`, `system`) and what sort of action it was (`read`, `edit`, `execute`…) |
+| `summary`, `detail` | One line to show, and the rest as JSON, such as the command or file |
+| `risk_level`, `risk_rules` | How risky it is, and which rules said so |
+| `session_id`, `agent_id`, `turn_id`, `tool_call_id` | Where it belongs. `agent_id` is empty for the main agent |
+| `cwd`, `project` | The folder it ran in, and that folder's repository |
+| `raw_ref` | The `raw` row it came from |
+| `ref_id` | The earlier event it answers. A request that nothing refers to is still waiting |
+
+## What you decided
+
+| Table | One row is | Worth knowing |
+|---|---|---|
+| `sessions` | Your changes to one session: name, color, note, project and group, whether it is hidden or in the Trash | A session can have events but no row here. `last_looked` is no longer used |
+| `projects` | A project: name, description, color, place on the canvas | `path` is its repository, or empty if you made it yourself |
+| `session_groups` | A group inside a project | |
+| `cleared` | An event you reviewed or dismissed | Your last review of a session is the newest row here for one of its `turn_end` events |
+| `opens` | A time you opened a session, and when you next acted in it | Used by "Is it helping?" |
+| `archive` | A saved conversation or note | A separate copy, so it survives erasing the session. `body` is a JSON list of messages |
+| `trash` | One deletion | `key` says what was deleted, such as `group:2`. `auto` marks sessions moved for being inactive |
+| `settings` | One setting | Includes your rulesets, as JSON under `rules` |
+
+## How data leaves
+
+After 30 days in the Trash, a session's rows are deleted from every table except `archive`. SQLite overwrites deleted data with zeros (`secure_delete`), and its write-ahead log (`switchboard.db-wal`) is emptied every hour, so no old copy stays there. Backups and disk snapshots are outside Switchboard's control.
+
+## Looking inside
+
+Open it read-only, so that nothing can be changed by accident:
+
+    sqlite3 -readonly ~/.switchboard/switchboard.db "SELECT kind, COUNT(*) FROM events GROUP BY kind"
+
+## Changing the schema
+
+Add a migration at the end of `MIGRATIONS` in `src/store.rs`, and never edit one that has shipped. Each raises the version by one and runs when the daemon starts. An older `sb` refuses to open a newer database. Update this page too.

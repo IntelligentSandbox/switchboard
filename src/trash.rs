@@ -149,6 +149,7 @@ pub fn purge(store: &Store, now: i64) -> Result<usize> {
     let due: Vec<(i64, String)> = q.query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     // One that fails must not keep the others from being erased.
     let failed = due.iter().filter_map(|(id, key)| store.atomic(|| erase(store, *id, key)).err()).last();
+    store.empty_log()?;
     failed.map_or(Ok(due.len()), Err)
 }
 
@@ -294,6 +295,28 @@ mod tests {
         put(&s, "session:b", 20 * DAY).unwrap();
         hook(&mut s, "b", "Stop");
         assert!(trashed(&s));
+    }
+
+    #[test]
+    fn erased_data_is_not_left_in_the_files() {
+        let dir = std::env::temp_dir().join(format!("sb-erase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::open(&dir.join("t.db"), "x".into()).unwrap();
+        // One short and one long enough to need pages of its own.
+        waiting(&mut s, "a", "/one", "echo zebra-crossing", 1000);
+        waiting(&mut s, "b", "/one", &format!("echo {}", "zebra-crossing ".repeat(2000)), 1000);
+        waiting(&mut s, "c", "/one", "echo giraffe", 1000);
+        let found = |word: &str| {
+            let files = std::fs::read_dir(&dir).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap());
+            files.map(|bytes| bytes.windows(word.len()).filter(|w| *w == word.as_bytes()).count()).sum::<usize>()
+        };
+        assert!(found("zebra-crossing") > 2000);
+        put(&s, "session:a", 2000).unwrap();
+        put(&s, "session:b", 2000).unwrap();
+        purge(&s, 2000 + KEEP).unwrap();
+        let left = (found("zebra-crossing"), found("giraffe") > 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, (0, true));
     }
 
     #[test]

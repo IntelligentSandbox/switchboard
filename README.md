@@ -86,7 +86,7 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 - **Terminal answers are inferred.** No hook reports them, so an approved command shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
 - **File changes** come from the agent's edit tools. Changes made by shell commands are not listed yet.
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Deleting an entry does not erase the session's timeline. Taking a session out with the button in its panel can be undone for 30 days, but **Delete** on the Archive page is final.
-- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. Nothing is deleted unless you do it: 30 days after you delete something, all that was recorded about it is erased.
+- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
 - Works with Claude Code on macOS. Linux is untested.
 
 ## Development
@@ -96,4 +96,4 @@ Debug builds read the UI from `src/ui/` on each request, so you can edit it and 
     make test       # linter and all tests
     cargo test --release --test e2e overhead -- --ignored --nocapture    # hook overhead, limit 20 ms at p95
 
-`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` lists what Claude Code's hooks do and do not guarantee. `SPEC.md` has the design and the progress so far.
+`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` lists what Claude Code's hooks do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.
