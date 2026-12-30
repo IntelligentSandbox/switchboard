@@ -40,7 +40,9 @@ impl Daemon {
         let mut child = sb(home, &["daemon", "--port", "0"]).stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let (addr, token) = line.trim().rsplit_once("/#token=").expect(&line);
+        assert!(!line.contains("token="), "the token must not end up in the log: {line}");
+        let url = String::from_utf8(sb(home, &["open", "--print"]).output().unwrap().stdout).unwrap();
+        let (addr, token) = url.trim().rsplit_once("/#token=").expect(&url);
         Daemon { child, port: addr.rsplit(':').next().unwrap().parse().unwrap(), token: token.into() }
     }
 
@@ -155,6 +157,26 @@ fn bad_messages_do_not_stop_the_daemon() {
     }
     silent(&hook(home.path(), &payload("ok", "UserPromptSubmit", json!({"prompt": "still here"}))).0);
     d.until("/api/v1/sessions", |v| v[0]["goal"] == "still here");
+}
+
+#[test]
+fn open_shows_the_page_only_while_the_daemon_runs() {
+    let home = TempDir::new().unwrap();
+    // Stands in for the program that opens the browser.
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["open", "xdg-open"] {
+        fs::write(bin.join(name), "#!/bin/sh\necho \"$1\" > \"$HOME/opened\"\n").unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let open = || sb(home.path(), &["open"]).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+    let d = Daemon::start(home.path());
+    let (o, url) = (open(), format!("http://127.0.0.1:{}/#token={}", d.port, d.token));
+    assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
+    assert_eq!(fs::read_to_string(home.path().join("opened")).unwrap().trim(), url);
+    drop(d);
+    fs::remove_file(home.path().join("opened")).unwrap();
+    assert!(!open().status.success() && !home.path().join("opened").exists());
 }
 
 #[test]

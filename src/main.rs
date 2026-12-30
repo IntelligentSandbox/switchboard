@@ -16,8 +16,9 @@ mod store;
 mod trash;
 mod views;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use std::os::unix::net::UnixStream;
 
 #[derive(Parser)]
 #[command(version, about = "An attention queue for coding agents")]
@@ -46,8 +47,12 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Print the UI address
-    Url,
+    /// Open the page in your browser
+    Open {
+        /// Print the address instead, for another browser. It contains the token, so do not share it
+        #[arg(long)]
+        print: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -65,9 +70,24 @@ fn main() -> Result<()> {
         Command::Hook { .. } => unreachable!("handled above"),
         Command::Install { yes } => install::install(&paths, yes),
         Command::Uninstall { yes } => install::uninstall(&paths, yes),
-        Command::Url => {
-            println!("{}", paths.url()?);
-            Ok(())
-        }
+        Command::Open { print } => open(&paths, print),
     }
+}
+
+fn open(paths: &paths::Paths, print: bool) -> Result<()> {
+    // Only the daemon listens here, while another program could have taken its port since it stopped.
+    if UnixStream::connect(paths.socket()).is_err() {
+        bail!("Switchboard is not running. Start it with `make start` or `sb daemon`");
+    }
+    let url = paths.url()?;
+    if print {
+        println!("{url}");
+        return Ok(());
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opened = std::process::Command::new(opener).arg(&url).status().is_ok_and(|s| s.success());
+    if !opened {
+        bail!("could not open a browser. `sb open --print` shows the address");
+    }
+    Ok(())
 }

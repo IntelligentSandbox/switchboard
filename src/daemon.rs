@@ -201,7 +201,7 @@ pub fn run(paths: &Paths, port: u16) -> Result<()> {
 async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let sock = paths.socket();
     if UnixStream::connect(&sock).await.is_ok() {
-        bail!("already running: {}", paths.url().unwrap_or_default());
+        bail!("already running. Open the page with: sb open");
     }
     let web = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port}"))?;
     let port = web.local_addr()?.port();
@@ -220,7 +220,7 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let events = UnixListener::bind(&sock)?;
     paths::write_private(&paths.port(), port.to_string().as_bytes())?;
     paths::write_private(&paths.pid(), std::process::id().to_string().as_bytes())?;
-    println!("Switchboard is running. Open {}", paths.url()?);
+    println!("Switchboard is running. Open the page with: sb open"); // without the token, since this is logged
 
     let ticker = app.clone();
     tokio::spawn(async move {

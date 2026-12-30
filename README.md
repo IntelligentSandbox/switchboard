@@ -14,13 +14,15 @@ It records what Claude Code reports through its hooks and shows it in a local we
 You need macOS, [Claude Code](https://code.claude.com) and [Rust](https://rustup.rs) 1.89 or newer.
 
     make install    # builds sb, shows the exact change to ~/.claude/settings.json, then asks
-    make start      # runs the daemon in the background and prints the address to open
+    make start      # runs the daemon in the background
+    sb open         # opens the page in your browser
 
 Start a new Claude Code session and it appears on the map. Sessions that were already open do not.
 
 | Command | What it does |
 |---|---|
-| `make status` | Says whether the daemon is running and prints the address again |
+| `sb open` | Opens the page. For a browser that is not your default, `sb open --print` shows the address. Do not share it: it contains the token that protects your data |
+| `make status` | Says whether the daemon is running |
 | `make stop` | Stops the daemon |
 | `make install restart` | Updates after you pull a new version |
 | `make uninstall` | Restores your Claude Code settings and removes `sb`. Your data stays in `~/.switchboard` |
@@ -33,7 +35,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
     sb install
     sb daemon       # stays in the foreground; Ctrl-C stops it
 
-`sb url` prints the address, and `sb uninstall` restores your settings.
+`sb uninstall` restores your settings.
 </details>
 
 **Your settings are backed up.** `sb install` saves a copy in `~/.switchboard/claude-settings.before-install.json`, and `sb uninstall` puts it back. If you edited the settings in between, uninstall removes only Switchboard's hooks and keeps the copy.
@@ -86,7 +88,7 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 - **Terminal answers are inferred.** No hook reports them, so an approved command shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
 - **File changes** come from the agent's edit tools. Changes made by shell commands are not listed yet.
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Deleting an entry does not erase the session's timeline. Taking a session out with the button in its panel can be undone for 30 days, but **Delete** on the Archive page is final.
-- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. Nothing is deleted unless you do it: 30 days after you delete something, all that was recorded about it is erased.
+- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
 - Works with Claude Code on macOS. Linux is untested.
 
 ## Development
@@ -96,4 +98,4 @@ Debug builds read the UI from `src/ui/` on each request, so you can edit it and 
     make test       # linter and all tests
     cargo test --release --test e2e overhead -- --ignored --nocapture    # hook overhead, limit 20 ms at p95
 
-`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` lists what Claude Code's hooks do and do not guarantee. `SPEC.md` has the design and the progress so far.
+`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` lists what Claude Code's hooks do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.

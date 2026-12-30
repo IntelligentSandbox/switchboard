@@ -138,6 +138,7 @@ impl Store {
     fn init(db: Connection, host_id: String) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "secure_delete", "ON")?; // overwrite what is deleted, instead of only marking its space as free
         db.set_prepared_statement_cache_capacity(64);
         let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
         if version > MIGRATIONS.len() {
@@ -147,6 +148,11 @@ impl Store {
             db.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
         }
         Ok(Store { db, host_id })
+    }
+
+    /// Moves the write-ahead log into the database and empties it, since it can still hold what was deleted.
+    pub fn empty_log(&self) -> Result<()> {
+        Ok(self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 
     pub fn add_raw(&self, ts: i64, harness: &str, body: &str) -> Result<i64> {

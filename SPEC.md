@@ -81,6 +81,7 @@ Planned for M4. In the session panel, the **Now** tab gets a chat below the re-e
 - **Sending:** the daemon passes my message to the session's pane with `send_text`, as if I had typed it there. A message with several lines arrives as one prompt.
 - **Receiving:** both sides of the chat come from the event log, never from reading the terminal screen. So it also shows what I typed in the terminal, and works the same for every multiplexer.
 - **Delivery:** a message shows as "sending" until the harness reports it as a prompt. If that does not happen, say so and keep the text. Never resend automatically, because it could arrive twice.
+- **Replying counts as reviewing:** a message, or an answer to a request (an approval, question, plan or form), marks the session reviewed as of the moment I sent it, as if I had pressed **Mark reviewed**. Its finished work leaves the queue, and whatever the agent does next is new. This happens once the reply has arrived. One that fails, or an answer that came after I had already answered in the terminal, changes nothing.
 - **Finding the pane:** the shim reports the pane it runs in, if there is one. Check that the pane still runs that session before each send. If unsure, do not send.
 - **No multiplexer, or the session has ended:** the chat stays readable. Instead of the text box, it says why I cannot send. Requests can still be answered while the session runs.
 
@@ -184,7 +185,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 - One key toggles card and timeline. The timeline opens at "since you last reviewed", with earlier history above it.
 - Going back returns to the same card and scroll position, so digging in never loses my place.
 
-"Last reviewed" is when I last marked the session reviewed. Opening it, or dismissing a request, does not count. The agent's last message is cut short on the card and opens in place. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
+"Last reviewed" is when I last marked the session reviewed or, from M4, replied in its chat, with a message or an answer. Opening it, or dismissing a request, does not count. The agent's last message is cut short on the card and opens in place. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
 
 ### Interruptions
 
@@ -282,7 +283,7 @@ Deleting a project, group or session hides its sessions. It never touches the ha
 - A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
 - One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
 - A session without activity for 14 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 14 days again.
-- After 30 days in the Trash the events, raw payloads, names and notes are erased.
+- After 30 days in the Trash the events, raw payloads, names and notes are erased and overwritten, in the database and its write-ahead log.
 - Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 
 ## Context handoff

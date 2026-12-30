@@ -257,7 +257,7 @@ select.off { color: var(--dim); }
 .node.bad { border-color: var(--bad); }
 .node.critical { border-color: var(--critical); box-shadow: 0 0 0 4px color-mix(in srgb, var(--critical) 20%, transparent); }
 .node.selected { outline: 3px solid var(--accent); outline-offset: 2px; }
-.node.busy .chip .icon, .sub.working .icon, .side-row .tile.busy .icon { animation: spin 5s linear infinite; }
+.chip.busy .icon, .tile.busy .icon, .sub.working .icon { animation: spin 5s linear infinite; }
 .dim.node, .dim.frame, .dim.sub { opacity: .35; }
 .sub { position: absolute; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-size: 13px; }
 .sub:hover { text-decoration: none; border-color: var(--dim); }
