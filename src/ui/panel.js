@@ -333,7 +333,7 @@ function renderPlace(key, refresh) {
     h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
       !group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group")),
       groups.map(([g, rows]) => section(g, rows)), loose.length > 0 && section(null, loose),
-      !list.length && known(key) && h("p", { className: "dim" }, !size(key) ? "Nothing in it yet. Drag a session here, on the map or in the sidebar." : "No recent sessions here. Older ones appear with “Show older” on the map."),
+      !list.length && known(key) && h("p", { className: "dim" }, !size(key) ? "Nothing in it yet. Drag a session here, on the map or in the sidebar." : "No recent sessions here. The others appear with “Show all” on the map."),
       group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { title: "Removes the group. Its sessions stay in the project", onclick: () => { location.hash = placeUrl(project); context.move(key, "apart"); } }, "Ungroup")),
       folders(key).length > 0 && h("section", { className: "members" }, h("h2", {}, "Folders", h("span", { className: "dim small" }, "where its sessions were started")),
         h("ul", { className: "folders" }, folders(key).map((f) => h("li", {}, icon("folder"), h("code", {}, f.path), h("span", { className: "dim small" }, count(f.sessions, "session")))))),

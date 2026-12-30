@@ -1,4 +1,4 @@
-//! Deleted sessions, alone or as a whole project or group. They keep their place for 30 days, then their data is erased.
+//! Deleted sessions, alone or as a whole project or group, and those that were inactive for a week. They keep their place for 30 days, then their data is erased.
 use crate::layout::{self, Key, Layout};
 use crate::store::Store;
 use crate::views;
@@ -8,6 +8,8 @@ use serde::Serialize;
 
 const DAY: i64 = 86_400_000;
 pub const KEEP: i64 = 30 * DAY;
+/// How long a session can be inactive before it goes to the trash by itself.
+pub const INACTIVE: i64 = 7 * DAY;
 
 /// One deletion.
 #[derive(Debug, Serialize)]
@@ -16,6 +18,8 @@ pub struct Entry {
     /// What was deleted: "project:1", "group:2" or "session:abc".
     pub key: String,
     pub deleted: i64,
+    /// It went here by itself, for being inactive.
+    pub auto: bool,
     /// When its data is erased.
     pub until: i64,
     pub sessions: Vec<Item>,
@@ -51,6 +55,34 @@ pub fn put(store: &Store, key: &str, now: i64) -> Result<i64> {
     })
 }
 
+/// Moves each session that has been inactive for a week to the trash, as an entry of its own. Returns how many.
+pub fn put_inactive(store: &Store, now: i64) -> Result<usize> {
+    store.atomic(|| {
+        let mut q = store.db.prepare_cached(
+            "SELECT e.session_id FROM events e LEFT JOIN sessions s ON s.session_id = e.session_id WHERE s.trash_id IS NULL
+             GROUP BY e.session_id HAVING MAX(MAX(e.ts), COALESCE(s.touched, 0)) <= ?",
+        )?;
+        let due: Vec<String> = q.query_map([now - INACTIVE], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for s in &due {
+            store.exec("INSERT INTO trash (key, ts, auto) VALUES ('session:' || ?, ?, 1)", &[s, &now])?;
+            store.set_session(s, "trash_id", store.db.last_insert_rowid())?;
+        }
+        if !due.is_empty() {
+            layout::settle_focus(store)?;
+        }
+        Ok(due.len())
+    })
+}
+
+/// Brings back a session that went to the trash by itself, because it is active again.
+pub fn wake(store: &Store, session: &str, now: i64) -> Result<()> {
+    let mut q = store.db.prepare_cached("SELECT 1 FROM sessions s JOIN trash t ON t.id = s.trash_id WHERE s.session_id = ? AND t.auto")?;
+    if q.exists([session])? {
+        take_out(store, session, now)?;
+    }
+    Ok(())
+}
+
 fn sessions_of(store: &Store, entry: i64) -> Result<Vec<String>> {
     let mut q = store.db.prepare_cached(
         "SELECT session_id FROM sessions s WHERE trash_id = ? ORDER BY (SELECT MAX(ts) FROM events e WHERE e.session_id = s.session_id) DESC",
@@ -60,16 +92,16 @@ fn sessions_of(store: &Store, entry: i64) -> Result<Vec<String>> {
 
 /// Newest first.
 pub fn list(store: &Store) -> Result<Vec<Entry>> {
-    let mut q = store.db.prepare_cached("SELECT id, key, ts FROM trash ORDER BY ts DESC, id DESC")?;
-    let rows: Vec<(i64, String, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut q = store.db.prepare_cached("SELECT id, key, ts, auto FROM trash ORDER BY ts DESC, id DESC")?;
+    let rows: Vec<(i64, String, i64, bool)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
-        .map(|(id, key, deleted)| {
+        .map(|(id, key, deleted, auto)| {
             let item = |session_id: String| -> Result<Item> {
                 let goal = views::goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
                 Ok(Item { name: views::user_state(store, &session_id)?.name, goal, cwd: views::start_dir(store, &session_id)?, session_id })
             };
             let sessions = sessions_of(store, id)?.into_iter().map(item).collect::<Result<_>>()?;
-            Ok(Entry { id, key, deleted, until: deleted + KEEP, sessions })
+            Ok(Entry { id, key, deleted, auto, until: deleted + KEEP, sessions })
         })
         .collect()
 }
@@ -84,7 +116,7 @@ pub fn restore(store: &Store, id: i64, now: i64) -> Result<bool> {
         for (i, s) in sessions_of(store, id)?.iter().enumerate() {
             let seen: Option<i64> = store.db.query_row("SELECT MAX(ts) FROM events WHERE session_id = ?", [s], |r| r.get(0))?;
             let recent = seen.is_some_and(|t| t > deleted - DAY) && !views::ended(store, s)?;
-            take_out(store, s)?;
+            take_out(store, s, now)?;
             if recent || i == 0 {
                 show_until(store, s, now + DAY)?;
             }
@@ -95,8 +127,8 @@ pub fn restore(store: &Store, id: i64, now: i64) -> Result<bool> {
 }
 
 /// Takes one session out, leaving anything deleted with it. True if it was there.
-pub fn take_out(store: &Store, session: &str) -> Result<bool> {
-    let was = store.exec("UPDATE sessions SET trash_id = NULL WHERE session_id = ? AND trash_id IS NOT NULL", &[&session])? > 0;
+pub fn take_out(store: &Store, session: &str, now: i64) -> Result<bool> {
+    let was = store.exec("UPDATE sessions SET trash_id = NULL, touched = ?2 WHERE session_id = ?1 AND trash_id IS NOT NULL", &[&session, &now])? > 0;
     if was {
         store.exec("DELETE FROM trash WHERE NOT kept AND id NOT IN (SELECT trash_id FROM sessions WHERE trash_id IS NOT NULL)", &[])?;
     }
@@ -105,7 +137,7 @@ pub fn take_out(store: &Store, session: &str) -> Result<bool> {
 
 /// Keeps a session on the map until then, however old it is.
 pub fn show_until(store: &Store, session: &str, until: i64) -> Result<()> {
-    store.exec("UPDATE sessions SET shown_until = MAX(COALESCE(shown_until, 0), ?2) WHERE session_id = ?1", &[&session, &until])?;
+    store.exec("UPDATE sessions SET hidden_at = NULL, shown_until = MAX(COALESCE(shown_until, 0), ?2) WHERE session_id = ?1", &[&session, &until])?;
     Ok(())
 }
 
@@ -233,6 +265,38 @@ mod tests {
     }
 
     #[test]
+    fn a_week_without_activity_moves_a_session_here_until_it_is_active_again() {
+        let mut s = three(); // the last events of a, b and c are at 1003, 2003 and 3003
+        s.set("focus", "session:a").unwrap();
+        assert_eq!(put_inactive(&s, 1002 + INACTIVE).unwrap(), 0);
+        assert_eq!((put_inactive(&s, 2003 + INACTIVE).unwrap(), put_inactive(&s, 2003 + INACTIVE).unwrap()), (2, 0));
+        assert_eq!((map(&s, 2003 + INACTIVE), s.setting("focus").unwrap().as_deref()), (vec!["c".to_owned()], Some("")));
+        let l = list(&s).unwrap();
+        assert!(l.len() == 2 && l.iter().all(|e| e.auto && e.sessions.len() == 1), "each can be restored on its own");
+
+        // Restoring one starts its week again.
+        let id = l.iter().find(|e| e.key == "session:a").unwrap().id;
+        let back = 3 * DAY + INACTIVE;
+        restore(&s, id, back).unwrap();
+        assert_eq!(put_inactive(&s, back + INACTIVE - 1).unwrap(), 1, "only c");
+        assert_eq!(put_inactive(&s, back + INACTIVE).unwrap(), 1);
+
+        // Anything but closing it brings it back, unlike a session the user deleted.
+        let hook = |s: &mut Store, id: &str, event: &str| {
+            let mut ingest = crate::ingest::Ingest::new(crate::risk::Rules::parse(crate::risk::DEFAULT_RULES).unwrap(), "/home/user".into());
+            ingest.payload(s, "claude-code", 20 * DAY, json!({"hook_event_name": event, "session_id": id, "cwd": "/one", "last_assistant_message": "Done"})).unwrap();
+        };
+        let trashed = |s: &Store| Layout::load(s).unwrap().trashed("b");
+        hook(&mut s, "b", "SessionEnd");
+        assert!(trashed(&s));
+        hook(&mut s, "b", "Stop");
+        assert!(!trashed(&s));
+        put(&s, "session:b", 20 * DAY).unwrap();
+        hook(&mut s, "b", "Stop");
+        assert!(trashed(&s));
+    }
+
+    #[test]
     fn an_empty_project_can_be_deleted_and_restored() {
         let s = three();
         let key = layout::make_project(&s, "Research").unwrap();
@@ -247,7 +311,7 @@ mod tests {
         // With a session in it that comes back on its own, the project itself is still in the trash.
         shift(&s, &Key::parse("session:b").unwrap(), &key).unwrap();
         let id = put(&s, &key, 7000).unwrap();
-        take_out(&s, "b").unwrap();
+        take_out(&s, "b", 7000).unwrap();
         assert_eq!((list(&s).unwrap()[0].sessions.len(), kept(&s)), (0, Some(false)));
         shift(&s, &Key::parse("session:b").unwrap(), "project:2").unwrap();
         purge(&s, 7000 + KEEP).unwrap();

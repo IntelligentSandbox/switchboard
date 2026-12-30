@@ -379,12 +379,20 @@ button.danger { background: var(--critical); border-color: transparent; color: #
 .reader label { display: grid; gap: 5px; font-weight: 600; }
 textarea { font: inherit; font-weight: 400; color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical; }
 .reader label input { font-weight: 400; }
-.talk { display: grid; gap: 10px; margin-top: 8px; }
+/* the conversation has its own box, so that it is never mistaken for the page around it */
+.convo { margin-top: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--sunken); }
+.convo > header { display: flex; align-items: baseline; gap: 10px; padding: 11px 18px; border-bottom: 1px solid var(--line); }
+.convo > button { margin: 0 18px 18px; }
+.talk { display: grid; gap: 10px; padding: 14px 18px 20px; }
+.talk > .fold { padding-left: 4px; }
 .msg.note { display: block; padding: 0; background: none; } /* a saved note, not a notice */
-.msg.user { justify-self: end; max-width: 85%; }
-.msg.user .who { text-align: right; }
-.msg.user .quote { padding: 9px 14px; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.who { font-size: 12.5px; font-weight: 600; color: var(--dim); margin: 6px 0 3px; }
+.msg:is(.user, .agent) { max-width: 88%; }
+.msg:is(.user, .agent) .quote { padding: 9px 14px; border: 1px solid var(--line); border-radius: 4px 14px 14px 14px; background: var(--surface); }
+.msg.agent { justify-self: start; }
+.msg.user { justify-self: end; }
+.msg.user .who { justify-content: flex-end; }
+.msg.user .quote { border-color: transparent; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.who { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--dim); margin: 6px 0 3px; }
 
 /* panel */
 #panel { width: min(480px, 100vw); flex: none; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line); z-index: 3; animation: slide .2s ease-out; }

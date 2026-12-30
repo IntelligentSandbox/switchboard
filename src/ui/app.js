@@ -362,7 +362,7 @@ function zoom(r) {
     h("button", { className: "text-btn" + (editing ? " on" : ""), title: "Arrange sessions into groups and projects (e).\nOr hold Alt (Option on a Mac) while you drag, without turning this on", "aria-pressed": String(editing), onclick: () => arrange(!editing) }, icon(editing ? "check" : "move"), editing ? "Done" : "Edit"),
     button("plus", "Zoom in", () => canvas.zoomBy(1.25)), button("minus", "Zoom out", () => canvas.zoomBy(0.8)), button("fit", "Fit everything (0)", () => canvas.fit()),
     anyPlaced() && h("button", { className: "text-btn", title: "Put all projects back into neat rows. Groups and names stay as they are", onclick: () => place([], "Tidied up. ", true) }, icon("grid"), "Tidy up"),
-    h("button", { className: "text-btn", title: showAll ? "Show only the last day and what still needs you" : "Add sessions from before the last day", "aria-pressed": String(showAll), onclick: () => { showAll = !showAll; draw(true).then(() => canvas.fit()); } }, showAll ? "Hide older" : "Show older")].filter(Boolean));
+    h("button", { className: "text-btn", title: showAll ? "Show only sessions that need you or were active in the last day" : "Also show sessions that are closed, hidden or quiet for more than a day", "aria-pressed": String(showAll), onclick: () => { showAll = !showAll; draw(true).then(() => canvas.fit()); } }, showAll ? "Show recent" : "Show all")].filter(Boolean));
 }
 
 function arrange(on) {

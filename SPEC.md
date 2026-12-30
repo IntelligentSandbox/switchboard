@@ -114,7 +114,7 @@ To answer before building it. M0 already showed that allowing and denying a comm
 
 ### Event model
 
-Append-only, except that a session's events are erased 30 days after I delete it (see Trash). Everything in the UI is derived from it.
+Append-only, except that a session's events are erased after 30 days in the Trash (see there). Everything in the UI is derived from it.
 
     Event { id, host_id, harness, session_id, agent_id?, parent_agent_id?, turn_id?,
             tool_call_id?, ts, kind, actor, category, summary, risk, detail,
@@ -270,8 +270,8 @@ A place to keep sessions and context, because harnesses delete old transcripts.
 - One entry per session. Saving again updates it and keeps a title I changed.
 - The archive button in a session's panel saves it or takes it out. Taking it out can be undone for 30 days, because it may be the only copy left.
 - Deleting an entry on the Archive page removes its contents for good. Automatic saving does not bring either back. The event log is separate and stays.
-- "Show on the map" goes to a saved session on the map and keeps it there until I delete it. It does not need the harness's own session, since the map is drawn from the event log.
-- If the session itself was deleted, the entry is only something to read: it cannot go on the map or be updated. While the session is in the Trash, it can be restored from there.
+- "Hide from canvas" takes a saved session off the map until I prompt it, it finishes or it asks for something. What it already waits for stays in the queue, and "Show all" on the map still lists it. "Unhide from canvas" puts it back, however old it is, until I hide it or it goes to the Trash. Neither leaves the page. Unhiding does not need the harness's own session, since the map is drawn from the event log.
+- If the session itself was deleted, the entry is only something to read: it cannot be shown, hidden or updated. While the session is in the Trash, it can be restored from there.
 - An entry says whether the harness still has the session, and if so offers the command to resume it.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
 
@@ -281,7 +281,8 @@ Deleting a project, group or session hides its sessions. It never touches the ha
 
 - A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
 - One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
-- After 30 days the events, raw payloads, names and notes are erased.
+- A session without activity for 7 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 7 days again.
+- After 30 days in the Trash the events, raw payloads, names and notes are erased.
 - Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 
 ## Context handoff

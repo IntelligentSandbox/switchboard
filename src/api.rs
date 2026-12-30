@@ -78,7 +78,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/trash/{id}/restore", post(trash_restore))
         .route("/sessions/{id}/restore", post(session_restore))
         .route("/sessions/{id}/unarchive", post(unarchive))
-        .route("/archive/{id}/map", post(archive_map))
+        .route("/archive/{id}/canvas", post(archive_canvas))
         .route("/groups", post(gather))
         .route("/moves", post(shift))
         .route("/positions", post(position))
@@ -309,7 +309,7 @@ async fn trash_restore(State(a): Ctx, Path(id): Path<i64>) -> Reply {
 async fn session_restore(State(a): Ctx, Path(id): Path<String>) -> Reply {
     let ok = {
         let store = a.store();
-        let was = trash::take_out(&store, &id)?;
+        let was = trash::take_out(&store, &id, now())?;
         if was {
             trash::show_until(&store, &id, now() + 86_400_000)?;
         }
@@ -323,13 +323,19 @@ async fn unarchive(State(a): Ctx, Path(id): Path<String>) -> Reply {
     changed_if(&a, ok)
 }
 
-async fn archive_map(State(a): Ctx, Path(id): Path<i64>) -> Reply {
-    let session = archive::show(&a.store(), id)?.ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot go on the map.".into()))?;
+#[derive(Deserialize)]
+struct Canvas {
+    show: bool,
+}
+
+async fn archive_canvas(State(a): Ctx, Path(id): Path<i64>, Json(c): Json<Canvas>) -> Reply {
+    let session = archive::show(&a.store(), id, c.show, now())?
+        .ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot be shown or hidden.".into()))?;
     let _ = changed(&a, Some(&session));
     Ok(Json(json!({"session_id": session})))
 }
 
-/// Says too whether the session itself was deleted.
+/// Says too whether the session itself was deleted, and whether it is on the canvas.
 fn archive_get(a: &App, id: i64) -> Reply {
     let store = a.store();
     let mut v = archive::get(&store, id)?;
@@ -337,6 +343,7 @@ fn archive_get(a: &App, id: i64) -> Reply {
         && let Some(s) = v["session_id"].as_str().map(str::to_owned)
     {
         v["deleted"] = json!(archive::deleted(&store, &s)?);
+        v["on_canvas"] = json!(views::overview(&store, now(), false)?.iter().any(|n| n.session_id == s));
     }
     found(v)
 }

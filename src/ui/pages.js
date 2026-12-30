@@ -63,13 +63,13 @@ async function trash() {
     };
     return h("li", {}, h("span", { className: "tile calm" }, icon({ project: "grid", group: "layers", session: "agents" }[kind])),
       h("div", { className: "grow" }, h("strong", { title: one?.cwd && `Started in ${one.cwd}` }, one ? title(one) : name(e.key)),
-        h("div", { className: "dim small" }, [kind[0].toUpperCase() + kind.slice(1), !one && (e.sessions.length ? count(e.sessions.length, "session") : "empty"), `deleted ${since(e.deleted)}`, `erased in ${count(left, "day")}`].filter(Boolean).join(" · ")),
+        h("div", { className: "dim small" }, [kind[0].toUpperCase() + kind.slice(1), !one && (e.sessions.length ? count(e.sessions.length, "session") : "empty"), e.auto ? `moved here ${since(e.deleted)}, after a week without activity` : `deleted ${since(e.deleted)}`, `erased in ${count(left, "day")}`].filter(Boolean).join(" · ")),
         !one && e.sessions.length > 0 && fold("trash" + e.id, h("span", { className: "small" }, "What is in it"), () => h("ul", { className: "lines" }, e.sessions.map((s) => h("li", { title: s.cwd && `Started in ${s.cwd}` }, h("a", { href: sessionUrl(s.session_id) }, title(s))))))),
       h("button", { className: "with-icon", "aria-label": `Restore ${one ? title(one) : name(e.key)}`, onclick: restore }, icon("undo"), "Restore"));
   };
   page.dataset.view = "trash";
   page.replaceChildren(h("div", { className: "sheet" }, h("h1", {}, "Trash"),
-    h("p", { className: "dim" }, "What you delete stays here for 30 days. After that, everything Switchboard recorded about it is erased. Copies in the Archive and your agent's own sessions are kept."),
+    h("p", { className: "dim" }, "What you delete stays here for 30 days. Sessions without any activity for 7 days move here too, and come back if they become active again. After 30 days here, everything Switchboard recorded about them is erased. Copies in the Archive and your agent's own sessions are kept."),
     list.length ? h("ul", { className: "trash" }, list.map(entry)) : h("div", { className: "empty" }, h("span", { className: "tile calm big" }, icon("trash")), h("h2", {}, "The Trash is empty"))));
 }
 
@@ -310,6 +310,7 @@ function reader(e) {
   };
   const button = (ico, label, hint, onclick) => h("button", { title: hint, onclick }, icon(ico), label);
   const live = e.session_id && !e.deleted;
+  const actions = e.body.filter((m) => m.role === "tool").length;
   const rows = whole === e.id ? e.body : e.body.slice(0, LIMIT);
   return [
     h("a", { className: "back", href: "#/archive" }, "All saved items"),
@@ -321,14 +322,18 @@ function reader(e) {
       : h("span", { className: "dim" }, "Your agent no longer has this session, so you can read it here but not resume it.")),
     deleting ? h("div", { className: "confirm" }, h("span", {}, "Delete this copy? ", h("span", { className: "dim" }, e.session_id ? "The session's timeline is not affected." : "This cannot be undone.")), h("button", { className: "danger", onclick: act(async () => { await api(at, undefined, "DELETE"); deleting = false; drawn = ""; go("#/archive"); }) }, "Delete"), h("button", { onclick: () => { deleting = false; redraw(); } }, "Keep"))
       : h("div", { className: "row-actions" }, button("copy", "Copy", "Copy as Markdown, for example to paste into another agent", act(async () => { await navigator.clipboard.writeText(markdown(e)); context.toast("Copied as Markdown."); })), button("download", "Download", "Save as a Markdown file", download),
-          live && button("grid", "Show on the map", "Go to this session on the map. It stays there, however old it is, until you delete it", act(async () => { await api(at + "/map", {}); drawn = ""; await context.visit(sessionUrl(e.session_id)); })),
+          live && (e.on_canvas
+            ? button("hide", "Hide from canvas", "Take this session off the canvas and out of the sidebar. It comes back when something new happens in it, and “Show all” still lists it", act(async () => { await api(at + "/canvas", { show: false }); context.toast("Hidden from the canvas."); redraw(); }))
+            : button("eye", "Unhide from canvas", "Put this session back on the canvas and in the sidebar. It stays until you hide it, or until it goes to the Trash after 7 days without activity", act(async () => { await api(at + "/canvas", { show: true }); context.toast("Back on the canvas."); redraw(); }))),
           live && button("refresh", "Update", "Save the session again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("trash", "Delete", "Remove this copy from the Archive", () => { deleting = true; redraw(); })),
-    h("div", { className: "talk" }, talk(e, rows)),
-    rows.length < e.body.length && h("button", { onclick: () => { whole = e.id; redraw(); } }, `Show ${e.body.length - rows.length} more`),
+    h("section", { className: "convo", "aria-labelledby": "convo-head" },
+      h("header", {}, h("h2", { id: "convo-head" }, e.session_id ? "Conversation" : "Your note"), e.session_id && h("span", { className: "dim small" }, [count(e.messages, "message"), actions > 0 && count(actions, "action")].filter(Boolean).join(" · "))),
+      h("div", { className: "talk" }, talk(e, rows)),
+      rows.length < e.body.length && h("button", { onclick: () => { whole = e.id; redraw(); } }, `Show ${e.body.length - rows.length} more`)),
   ];
 }
 
-/** Words as bubbles. Runs of actions fold into one line. */
+/** Words as bubbles: yours on the right, the agent's on the left. Runs of actions fold into one line. */
 function talk(e, rows) {
   const out = [];
   for (let i = 0; i < rows.length; i++) {
@@ -339,7 +344,7 @@ function talk(e, rows) {
       const run = rows.slice(from, i + 1);
       out.push(fold(`a${e.id}-${from}`, count(run.length, "action"), () => h("ul", { className: "lines" }, run.map((t) => h("li", { title: t.text.length > 90 ? t.text : "" }, h("code", {}, t.text))))));
     } else if (m.role === "summary") out.push(fold(`a${e.id}-${i}`, "The session was compacted here. Read the summary", () => (formatting() ? h("div", { className: "words" }, words(m.text)) : h("pre", {}, m.text))));
-    else out.push(h("div", { className: "msg " + m.role }, m.role !== "note" && rows[i - 1]?.role !== m.role && h("div", { className: "who" }, WHO[m.role]), h("div", { className: "quote" }, words(m.text))));
+    else out.push(h("div", { className: "msg " + m.role }, m.role !== "note" && rows[i - 1]?.role !== m.role && h("div", { className: "who" }, icon(m.role === "user" ? "user" : "agents"), WHO[m.role]), h("div", { className: "quote" }, words(m.text))));
   }
   return out;
 }

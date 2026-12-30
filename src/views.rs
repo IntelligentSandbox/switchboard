@@ -268,7 +268,18 @@ pub struct AgentNode {
     pub status: &'static str,
 }
 
-/// Sessions worth drawing: those that need the user or were active in the last day. `all` adds older ones.
+/// Whether the user took it off the map and nothing has happened since that they would want to see.
+fn hidden(store: &Store, session: &str) -> Result<bool> {
+    let mut q = store.db.prepare_cached(
+        "SELECT NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id AND e.ts > s.hidden_at
+           AND (kind IN ('approval_requested', 'question_asked') OR (agent_id IS NULL AND kind IN ('prompt', 'turn_end'))))
+         FROM sessions s WHERE session_id = ? AND hidden_at IS NOT NULL",
+    )?;
+    Ok(q.query_row([session], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// Sessions worth drawing: those that need the user, were active in the last day or were put there, except the
+/// ones the user hid. `all` adds the rest.
 pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
     for i in build_inbox(store, now, vec![], false)?.items {
@@ -278,7 +289,8 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut out = vec![];
     for s in sessions(store)? {
         let need = needs.remove(&s.session_id);
-        if need.is_none() && !all && s.shown_until <= now && (s.ended || now - s.last_seen > DAY) {
+        let old = need.is_none() && s.shown_until <= now && (s.ended || now - s.last_seen > DAY);
+        if !all && (old || hidden(store, &s.session_id)?) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
