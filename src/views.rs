@@ -1,0 +1,907 @@
+//! Everything the UI shows, computed from the event log on read.
+use crate::archive;
+use crate::event::{Actor, Category, Event, Kind, Level};
+use crate::store::Store;
+use anyhow::Result;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+const DAY: i64 = 86_400_000;
+/// The inbox looks this far back.
+const INBOX_DAYS: i64 = 14;
+/// A session with no events for this long no longer counts as working.
+const QUIET_AFTER: i64 = 2 * 3_600_000;
+/// In the terminal, text can reach us after the tool call it introduces (docs/hooks.md, question 5).
+const TEXT_LAG: i64 = 2_000;
+const CARD_LINES: usize = 5;
+
+// ---------- stated intent ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Intent {
+    pub text: String,
+    /// "transcript" is an exact link, "live" is matched by time, "description" is the call's own field.
+    pub source: &'static str,
+}
+
+/// What the agent said before each call in a session.
+struct Said {
+    exact: HashMap<String, String>,
+    live: Vec<(i64, Option<String>, String)>,
+    ends: Vec<(i64, Option<String>)>,
+}
+
+impl Said {
+    fn load(store: &Store, session: &str) -> Result<Self> {
+        let mut q = store.db.prepare_cached(
+            "SELECT s.tool_call_id, s.body FROM stated s JOIN events e ON e.tool_call_id = s.tool_call_id WHERE e.session_id = ? AND e.kind = 'tool_start'",
+        )?;
+        let exact = q.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut q = store.db.prepare_cached("SELECT ts, agent_id, body FROM texts WHERE session_id = ? ORDER BY ts")?;
+        let live = q.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut q = store.db.prepare_cached("SELECT ts, agent_id FROM events WHERE session_id = ? AND kind IN ('tool_end', 'tool_error', 'prompt') ORDER BY ts")?;
+        let ends = q.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Said { exact, live, ends })
+    }
+
+    fn before(&self, e: &Event) -> Option<Intent> {
+        if let Some(t) = e.tool_call_id.as_ref().and_then(|c| self.exact.get(c)) {
+            return Some(Intent { text: t.clone(), source: "transcript" });
+        }
+        let prev = self.ends.iter().rev().find(|(ts, a)| *ts < e.ts && *a == e.agent_id).map_or(0, |x| x.0);
+        let live = self.live.iter().find(|(ts, a, t)| *a == e.agent_id && *ts > prev && *ts <= e.ts + TEXT_LAG && !t.trim().is_empty());
+        live.map(|x| Intent { text: x.2.trim().to_owned(), source: "live" })
+            .or_else(|| e.detail_str("description").map(|d| Intent { text: d.to_owned(), source: "description" }))
+    }
+}
+
+pub fn intent(store: &Store, e: &Event) -> Result<Option<Intent>> {
+    Ok(Said::load(store, &e.session_id)?.before(e))
+}
+
+// ---------- inbox ----------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InboxItem {
+    pub event: Value,
+    /// approval | question | failure | finished
+    pub kind: &'static str,
+    pub level: Level,
+    pub goal: String,
+    pub intent: Option<Intent>,
+    pub since: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Inbox {
+    pub items: Vec<InboxItem>,
+    /// Hidden by "focus on this project".
+    pub held: usize,
+    pub working: usize,
+    /// Finished work waiting for review, in all projects.
+    pub to_review: usize,
+    pub review_limit: usize,
+    pub current_project: Option<String>,
+    pub focus: Option<String>,
+}
+
+pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
+    let focus = store.setting("focus")?.filter(|f| !f.is_empty());
+    build_inbox(store, now, focus)
+}
+
+fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> {
+    let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
+    let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
+    let cleared: HashSet<i64> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+
+    let mut open: HashMap<String, Vec<(&'static str, Event)>> = HashMap::new();
+    for r in store.open_requests(None)? {
+        let kind = if r.kind == Kind::QuestionAsked { "question" } else { "approval" };
+        open.entry(r.session_id.clone()).or_default().push((kind, r));
+    }
+    let mut items = vec![];
+    let mut working = 0;
+    for (session, last_seen) in sessions {
+        let mut found = open.remove(&session).unwrap_or_default();
+        let state = store.db.query_row(
+            "SELECT id FROM events WHERE session_id = ? AND agent_id IS NULL AND kind IN ('prompt', 'turn_end', 'interrupted') ORDER BY ts DESC, id DESC LIMIT 1",
+            [&session],
+            |r| r.get::<_, i64>(0),
+        );
+        if let Some(e) = state.optional()?.map(|id| store.event(id)).transpose()?.flatten() {
+            match e.kind {
+                Kind::TurnEnd if e.detail_str("outcome") == Some("failed") => found.push(("failure", e)),
+                Kind::TurnEnd => found.push(("finished", e)),
+                Kind::Prompt if found.is_empty() && now - last_seen < QUIET_AFTER && !ended(store, &session)? => working += 1,
+                _ => {}
+            }
+        }
+        found.retain(|(_, e)| !cleared.contains(&e.id));
+        if found.is_empty() {
+            continue;
+        }
+        let goal = goal(store, &session)?.map(|g| g.summary).unwrap_or_default();
+        for (kind, e) in found {
+            let intent = if kind == "approval" { intent(store, &e)? } else { None };
+            items.push(InboxItem { kind, level: e.risk.level, goal: goal.clone(), intent, since: e.ts, event: light(&e, true) });
+        }
+    }
+
+    let current_project = store.setting("current_project")?;
+    let project = |i: &InboxItem| i.event["project"].as_str().map(str::to_owned);
+    let is_critical = |i: &InboxItem| i.kind == "approval" && i.level == Level::Critical;
+    let to_review = items.iter().filter(|i| i.kind == "finished").count();
+    let before = items.len();
+    if focus.is_some() {
+        items.retain(|i| is_critical(i) || project(i) == focus);
+    }
+    let held = before - items.len();
+    items.sort_by_key(|i| (!is_critical(i), project(i) != current_project, i.since));
+    let review_limit = store.setting("review_limit")?.and_then(|s| s.parse().ok()).unwrap_or(3);
+    Ok(Inbox { items, held, working, to_review, review_limit, current_project, focus })
+}
+
+fn ended(store: &Store, session: &str) -> Result<bool> {
+    let last: Option<String> = store
+        .db
+        .query_row("SELECT kind FROM events WHERE session_id = ? AND kind IN ('session_start', 'session_end') ORDER BY ts DESC, id DESC LIMIT 1", [session], |r| r.get(0))
+        .optional()?;
+    Ok(last.as_deref() == Some("session_end"))
+}
+
+/// The user's first prompt in the session.
+fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
+    Ok(store.events("id = (SELECT id FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user' ORDER BY ts, id LIMIT 1)", &[&session])?.pop())
+}
+
+/// An event without its large fields. `keep_message` keeps the agent's closing message.
+fn light(e: &Event, keep_message: bool) -> Value {
+    let mut v = serde_json::to_value(e).unwrap_or_default();
+    if let Some(d) = v["detail"].as_object_mut() {
+        for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
+            d.shift_remove(k);
+        }
+        if !keep_message {
+            d.shift_remove("message");
+        }
+    }
+    v
+}
+
+// ---------- sessions ----------
+
+#[derive(Debug, Serialize)]
+pub struct SessionRow {
+    pub session_id: String,
+    pub harness: String,
+    pub project: Option<String>,
+    pub goal: String,
+    pub last_seen: i64,
+    pub ended: bool,
+}
+
+pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
+    let mut q = store.db.prepare_cached(
+        "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1)
+         FROM events e GROUP BY session_id ORDER BY MAX(ts) DESC LIMIT 200",
+    )?;
+    let rows: Vec<(String, String, i64, Option<String>)> =
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .map(|(session_id, harness, last_seen, project)| {
+            let goal = goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
+            let ended = ended(store, &session_id)?;
+            Ok(SessionRow { goal, ended, session_id, harness, project, last_seen })
+        })
+        .collect()
+}
+
+// ---------- canvas ----------
+
+/// A session as the canvas draws it.
+#[derive(Debug, Serialize)]
+pub struct Node {
+    pub session_id: String,
+    pub project: Option<String>,
+    pub harness: String,
+    pub goal: String,
+    /// approval | question | failure | finished | working | interrupted | quiet | ended
+    pub status: &'static str,
+    pub level: Option<Level>,
+    /// When it got into this state.
+    pub since: i64,
+    pub started: i64,
+    pub agents: Vec<AgentNode>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentNode {
+    pub agent_id: String,
+    /// The subagent that started it, if it was not the main agent.
+    pub parent: Option<String>,
+    pub label: String,
+    /// waiting | working | done
+    pub status: &'static str,
+}
+
+/// Sessions worth drawing: those that need the user or were active in the last day. `all` adds older ones.
+pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
+    let mut needs: HashMap<String, InboxItem> = HashMap::new();
+    for i in build_inbox(store, now, None)?.items {
+        // Items are sorted with critical ones first, so the first one per session is the one to show.
+        needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
+    }
+    let mut out = vec![];
+    for s in sessions(store)? {
+        let need = needs.remove(&s.session_id);
+        if need.is_none() && !all && (s.ended || now - s.last_seen > DAY) {
+            continue;
+        }
+        let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
+        let (status, level, since) = match &need {
+            Some(n) => (n.kind, (n.kind == "approval").then_some(n.level), n.since),
+            None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
+        };
+        let agents = agents(store, &s.session_id)?;
+        out.push(Node { status, level, since, started, agents, session_id: s.session_id, project: s.project, harness: s.harness, goal: s.goal });
+    }
+    // Oldest first and never by urgency, so a card keeps its place while its state changes.
+    out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
+    Ok(out)
+}
+
+/// Finished actions by category. One that is waiting or was denied has not happened.
+fn carried_out<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<&'static str, usize> {
+    let mut counts = HashMap::new();
+    for e in events.filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError) && e.detail_str("outcome") != Some("denied")) {
+        *counts.entry(e.category.as_str()).or_default() += 1;
+    }
+    counts
+}
+
+/// What a session that needs nothing is doing.
+fn phase(store: &Store, session: &str, last_seen: i64, now: i64) -> Result<&'static str> {
+    if ended(store, session)? {
+        return Ok("ended");
+    }
+    let last: Option<String> = store
+        .db
+        .query_row(
+            "SELECT kind FROM events WHERE session_id = ? AND agent_id IS NULL AND kind IN ('prompt', 'turn_end', 'interrupted') ORDER BY ts DESC, id DESC LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match last.as_deref() {
+        Some("prompt") if now - last_seen < QUIET_AFTER => "working",
+        Some("interrupted") => "interrupted",
+        _ => "quiet",
+    })
+}
+
+/// Subagents started since the last prompt, plus any still running.
+fn agents(store: &Store, session: &str) -> Result<Vec<AgentNode>> {
+    let starts = store.events("session_id = ? AND kind = 'subagent_start'", &[&session])?;
+    if starts.is_empty() {
+        return Ok(vec![]);
+    }
+    let latest_prompt: i64 = store.db.query_row("SELECT COALESCE(MAX(ts), 0) FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user'", [session], |r| r.get(0))?;
+    let over = ended(store, session)?;
+    let stops = store.events("session_id = ? AND kind = 'subagent_stop'", &[&session])?;
+    let spawns = store.events("session_id = ? AND kind = 'tool_end' AND category = 'delegate'", &[&session])?;
+    let open = store.open_requests(Some(session))?;
+    let mut out: Vec<AgentNode> = vec![];
+    for s in starts {
+        let Some(id) = s.agent_id.clone() else { continue };
+        // A resumed subagent starts more than once.
+        if out.iter().any(|a| a.agent_id == id) {
+            continue;
+        }
+        let done = over || stops.iter().any(|e| e.agent_id == s.agent_id && e.ts >= s.ts);
+        if done && s.ts < latest_prompt {
+            continue;
+        }
+        let spawn = spawns.iter().find(|e| e.detail_str("spawned_agent_id") == Some(&id));
+        out.push(AgentNode {
+            parent: spawn.and_then(|e| e.agent_id.clone()),
+            label: spawn.and_then(|e| e.detail_str("description")).or(s.detail_str("agent_type")).unwrap_or("subagent").to_owned(),
+            status: if open.iter().any(|r| r.agent_id == s.agent_id) { "waiting" } else if done { "done" } else { "working" },
+            agent_id: id,
+        });
+    }
+    Ok(out)
+}
+
+// ---------- re-entry card ----------
+
+/// One line on the card. `events` are the timeline entries behind it.
+#[derive(Debug, Serialize)]
+pub struct Line {
+    pub text: String,
+    pub events: Vec<i64>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Lines {
+    pub shown: Vec<Line>,
+    pub more: usize,
+}
+
+impl Lines {
+    /// Keeps the most recent lines, so the card always fits.
+    fn latest(mut all: Vec<Line>) -> Self {
+        let more = all.len().saturating_sub(CARD_LINES);
+        Lines { shown: all.split_off(more), more }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Card {
+    pub session_id: String,
+    pub project: Option<String>,
+    pub harness: String,
+    pub goal: Option<Line>,
+    pub latest_ask: Option<Line>,
+    pub note: Option<String>,
+    pub last_looked: Option<i64>,
+    pub files: Lines,
+    pub failures: Lines,
+    /// Failures whose exact command later succeeded.
+    pub fixed: usize,
+    pub yours: Lines,
+    pub actions: usize,
+    /// Actions by category.
+    pub counts: HashMap<&'static str, usize>,
+    pub needs: Vec<InboxItem>,
+    pub status: &'static str,
+    /// The recording starts partway through the session.
+    pub incomplete: bool,
+    /// Its entry in the archive, if saved.
+    pub archived: Option<i64>,
+}
+
+pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
+    let events = store.session(session)?;
+    let Some(last) = events.last() else { return Ok(None) };
+    let (last_looked, note) = user_state(store, session)?;
+    let new: Vec<&Event> = events.iter().filter(|e| e.ts > last_looked.unwrap_or(0)).collect();
+    let line = |e: &Event, text: &str| Line { text: text.to_owned(), events: vec![e.id] };
+
+    let mut files: Vec<Line> = vec![];
+    for e in new.iter().filter(|e| e.kind == Kind::ToolEnd && matches!(e.category, Category::Edit | Category::Memory)) {
+        let Some(path) = e.detail_str("path") else { continue };
+        let path = relative(path, e.cwd.as_deref());
+        // Moves a file edited again to the end, so the latest edits are the ones shown.
+        let mut l = files.iter().position(|l| l.text == path).map_or(Line { text: path, events: vec![] }, |i| files.remove(i));
+        l.events.push(e.id);
+        files.push(l);
+    }
+
+    let hash = |e: &Event| e.detail_str("input_hash").map(str::to_owned);
+    let failed: Vec<&&Event> = new.iter().filter(|e| e.kind == Kind::ToolError && e.detail_str("outcome") == Some("failed")).collect();
+    let (fixed, broken): (Vec<&&Event>, Vec<&&Event>) =
+        failed.into_iter().partition(|f| events.iter().any(|e| e.kind == Kind::ToolEnd && e.ts > f.ts && hash(e) == hash(f)));
+    let mut failures: Vec<Line> = broken.iter().map(|e| line(e, &e.summary)).collect();
+    failures.extend(new.iter().filter(|e| e.kind == Kind::TurnEnd && e.detail_str("outcome") == Some("failed")).map(|e| line(e, &e.summary)));
+
+    let prompts: Vec<&Event> = events.iter().filter(|e| e.kind == Kind::Prompt && e.actor == Actor::User).collect();
+    let yours = new
+        .iter()
+        .filter(|e| e.actor == Actor::User)
+        .map(|e| line(e, &if e.kind == Kind::QuestionAnswered { format!("Answered: {}", e.summary) } else { e.summary.clone() }))
+        .collect();
+
+    // A card shows its needs whatever the focus is.
+    let needs: Vec<InboxItem> = build_inbox(store, now, None)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let status = match needs.first() {
+        Some(n) => n.kind,
+        None => phase(store, session, last.ts, now)?,
+    };
+    let counts = carried_out(new.iter().copied());
+    let text = |e: &Event| Line { text: e.detail_str("text").unwrap_or(&e.summary).to_owned(), events: vec![e.id] };
+    Ok(Some(Card {
+        session_id: session.to_owned(),
+        project: last.project.clone(),
+        harness: last.harness.clone(),
+        goal: prompts.first().map(|e| text(e)),
+        latest_ask: prompts.last().filter(|_| prompts.len() > 1).map(|e| text(e)),
+        note,
+        last_looked,
+        files: Lines::latest(files),
+        failures: Lines::latest(failures),
+        fixed: fixed.len(),
+        yours: Lines::latest(yours),
+        actions: counts.values().sum(),
+        counts,
+        needs,
+        status,
+        incomplete: incomplete(&events),
+        archived: archive::of_session(store, session)?,
+    }))
+}
+
+fn incomplete(events: &[Event]) -> bool {
+    events.first().is_some_and(|e| !matches!(e.kind, Kind::SessionStart | Kind::InstructionsLoaded))
+}
+
+fn user_state(store: &Store, session: &str) -> Result<(Option<i64>, Option<String>)> {
+    let row = store.db.query_row("SELECT last_looked, note FROM sessions WHERE session_id = ?", [session], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(row.optional()?.unwrap_or_default())
+}
+
+fn relative(path: &str, cwd: Option<&str>) -> String {
+    cwd.and_then(|c| path.strip_prefix(c)).map_or(path, |p| p.trim_start_matches('/')).to_owned()
+}
+
+// ---------- timeline ----------
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Filter {
+    pub category: Option<Category>,
+    pub actor: Option<Actor>,
+    /// Minimum level.
+    pub risk: Option<Level>,
+    pub agent: Option<String>,
+    /// Text in a path, command or summary.
+    pub q: Option<String>,
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    /// mine | changes | risky
+    pub preset: Option<String>,
+}
+
+impl Filter {
+    fn keeps(&self, e: &Event) -> bool {
+        let q = self.q.as_ref().filter(|q| !q.is_empty()).map(|q| q.to_lowercase());
+        let has = |s: Option<&str>| s.is_some_and(|s| q.as_ref().is_some_and(|q| s.to_lowercase().contains(q)));
+        self.category.is_none_or(|c| e.category == c)
+            && self.actor.is_none_or(|a| e.actor == a)
+            && self.risk.is_none_or(|r| e.risk.level >= r)
+            && self.agent.as_ref().is_none_or(|a| e.agent_id.as_deref().unwrap_or("main") == a)
+            && (q.is_none() || has(Some(&e.summary)) || has(e.detail_str("path")) || has(e.detail_str("command")) || has(e.detail_str("text")))
+            && self.since.is_none_or(|t| e.ts >= t)
+            && self.until.is_none_or(|t| e.ts <= t)
+            && match self.preset.as_deref() {
+                Some("mine") => e.actor == Actor::User,
+                Some("changes") => matches!(e.category, Category::Edit | Category::Memory) && e.kind != Kind::InstructionsLoaded,
+                Some("risky") => e.risk.level >= Level::High,
+                _ => true,
+            }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Entry {
+    /// A tool call: its start merged with its end.
+    Action { event: Value, end: Option<Value>, intent: Option<Intent> },
+    /// A run of quiet reads by one agent.
+    Reads { label: String, rows: Vec<Entry> },
+    Event { event: Value },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Turn {
+    pub turn_id: Option<String>,
+    pub ts: i64,
+    pub rows: Vec<Entry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Timeline {
+    pub last_looked: Option<i64>,
+    pub incomplete: bool,
+    pub turns: Vec<Turn>,
+}
+
+pub fn timeline(store: &Store, session: &str, f: &Filter) -> Result<Timeline> {
+    let events = store.session(session)?;
+    let said = Said::load(store, session)?;
+    let ends: HashMap<i64, &Event> =
+        events.iter().filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError)).filter_map(|e| Some((e.ref_id?, e))).collect();
+    let mut turns: Vec<Turn> = vec![];
+    for e in events.iter().filter(|e| f.keeps(e)) {
+        let row = match e.kind {
+            Kind::ToolEnd | Kind::ToolError if e.ref_id.is_some() => continue, // merged into its start
+            Kind::ToolStart => Entry::Action { event: light(e, false), end: ends.get(&e.id).map(|e| light(e, false)), intent: said.before(e) },
+            _ => Entry::Event { event: light(e, false) },
+        };
+        // System events such as a late SessionEnd stay in the turn they happened in.
+        if turns.last().is_none_or(|t| e.turn_id.is_some() && t.turn_id != e.turn_id) {
+            turns.push(Turn { turn_id: e.turn_id.clone(), ts: e.ts, rows: vec![] });
+        }
+        turns.last_mut().expect("just pushed").rows.push(row);
+    }
+    for t in &mut turns {
+        t.rows = collapse(std::mem::take(&mut t.rows));
+    }
+    Ok(Timeline { last_looked: user_state(store, session)?.0, incomplete: incomplete(&events), turns })
+}
+
+/// Folds two or more consecutive quiet reads by the same agent into one row.
+fn collapse(rows: Vec<Entry>) -> Vec<Entry> {
+    let reader = |r: &Entry| match r {
+        Entry::Action { event, end, .. } if event["category"] == "read" && event["risk"]["level"] == "quiet" => {
+            let failed = end.as_ref().is_some_and(|e| e["kind"] == "tool_error");
+            (!failed).then(|| event["agent_id"].clone())
+        }
+        _ => None,
+    };
+    let mut out: Vec<Entry> = vec![];
+    let mut run: Vec<Entry> = vec![];
+    let flush = |run: &mut Vec<Entry>, out: &mut Vec<Entry>| {
+        if run.len() < 2 {
+            return out.append(run);
+        }
+        let files = run.iter().filter(|r| matches!(r, Entry::Action { event, .. } if event["detail"]["tool"] == "Read")).count();
+        let (other, s) = (run.len() - files, |n: usize| if n == 1 { "" } else { "s" });
+        let label = match (files, other) {
+            (0, n) => format!("{n} searches and read-only commands"),
+            (n, 0) => format!("read {n} files"),
+            (n, m) => format!("read {n} file{}, {m} other read-only call{}", s(n), s(m)),
+        };
+        out.push(Entry::Reads { label, rows: std::mem::take(run) });
+    };
+    for r in rows {
+        let who = reader(&r);
+        if who.is_none() || run.last().is_some_and(|l| reader(l) != who) {
+            flush(&mut run, &mut out);
+        }
+        if who.is_some() { run.push(r) } else { out.push(r) }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+// ---------- one event ----------
+
+pub fn event(store: &Store, id: i64) -> Result<Option<Value>> {
+    let Some(e) = store.event(id)? else { return Ok(None) };
+    let related = store.events("ref_id = ?1 OR id = ?2 OR (tool_call_id IS NOT NULL AND tool_call_id = ?3)", &[&e.id, &e.ref_id, &e.tool_call_id])?;
+    let raw = |id| -> Result<Value> { Ok(store.raw(id)?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default()) };
+    let prompt = store
+        .events("session_id = ?1 AND turn_id = ?2 AND kind = 'prompt'", &[&e.session_id, &e.turn_id])?
+        .into_iter()
+        .next()
+        .map(|p| json!({"id": p.id, "text": p.detail_str("text")}));
+    Ok(Some(json!({
+        "event": e, "intent": intent(store, &e)?, "prompt": prompt, "raw": raw(e.raw_ref)?,
+        "related": related.iter().filter(|r| r.id != e.id).collect::<Vec<_>>(),
+    })))
+}
+
+// ---------- reconstructed state ----------
+
+pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
+    let events = store.session(session)?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let compactions: Vec<&Event> = events.iter().filter(|e| e.kind == Kind::ContextCompacted).collect();
+    let since = compactions.last().map_or(0, |c| c.ts);
+    let summary = |e: &Event| e.detail_str("summary").unwrap_or_default().to_owned();
+    let prompts: Vec<&Event> = events.iter().filter(|e| e.kind == Kind::Prompt && e.actor == Actor::User).collect();
+
+    let base = match compactions.last() {
+        Some(c) => json!({"kind": "summary", "event_id": c.id, "ts": c.ts, "trigger": c.detail["trigger"], "text": summary(c)}),
+        None => json!({"kind": "first_prompt", "event_id": prompts.first().map(|p| p.id), "text": prompts.first().and_then(|p| p.detail_str("text"))}),
+    };
+    let changed = compactions.len().checked_sub(2).map(|i| {
+        let (a, b) = (summary(compactions[i]), summary(compactions[i + 1]));
+        similar::TextDiff::from_lines(&a, &b)
+            .iter_all_changes()
+            .filter(|c| c.tag() != similar::ChangeTag::Equal)
+            .map(|c| json!({"sign": c.tag().to_string(), "text": c.value().trim_end()}))
+            .collect::<Vec<_>>()
+    });
+    let dropped: Vec<Value> = compactions.last().map_or(vec![], |c| {
+        let s = summary(c);
+        prompts
+            .iter()
+            .filter(|p| p.ts < c.ts)
+            .flat_map(|p| constraints(p.detail_str("text").unwrap_or_default()).into_iter().map(|t| (p.id, t)))
+            .filter(|(_, t)| !mentions(&s, t))
+            .map(|(id, t)| json!({"event_id": id, "text": t}))
+            .collect()
+    });
+
+    // The latest load of each file; one loaded before the compaction may no longer be in context.
+    let mut files: Vec<Value> = vec![];
+    for e in events.iter().filter(|e| e.kind == Kind::InstructionsLoaded) {
+        files.retain(|f| f["path"] != e.detail["path"]);
+        files.push(json!({"path": e.detail["path"], "reason": e.detail["reason"], "scope": e.detail["scope"], "event_id": e.id,
+                          "before_compaction": e.ts < since && e.detail["reason"] != "compact"}));
+    }
+
+    let after: Vec<&Event> = events.iter().filter(|e| e.ts > since).collect();
+    let mut edited: Vec<String> = after.iter().filter(|e| e.kind == Kind::ToolEnd && e.category == Category::Edit).filter_map(|e| e.detail_str("path").map(str::to_owned)).collect();
+    edited.sort();
+    edited.dedup();
+    let counts = carried_out(after.iter().copied());
+    let used: Option<i64> = store.db.query_row("SELECT context_used FROM sessions WHERE session_id = ?", [session], |r| r.get(0)).optional()?.flatten();
+    let window = events.iter().rev().find_map(|e| e.detail["context_window"].as_i64());
+
+    Ok(Some(json!({
+        "project": events.last().and_then(|e| e.project.as_deref()),
+        "base": base,
+        "compactions": compactions.iter().map(|c| json!({"event_id": c.id, "ts": c.ts})).collect::<Vec<_>>(),
+        "summary_changes": changed,
+        "possibly_dropped": dropped,
+        "instructions": files,
+        "since": {
+            "prompts": after.iter().filter(|e| e.kind == Kind::Prompt && e.actor == Actor::User)
+                .map(|e| json!({"event_id": e.id, "text": e.summary})).collect::<Vec<_>>(),
+            "actions": counts, "files": edited,
+        },
+        "plan": plan(&events),
+        "context": {"used": used, "window": window},
+    })))
+}
+
+/// The current task list, from whichever planning tool the agent used last.
+fn plan(events: &[Event]) -> Option<Value> {
+    let mut tasks: Vec<Value> = vec![];
+    let mut out = None;
+    for e in events.iter().filter(|e| e.kind == Kind::ToolEnd) {
+        match e.detail_str("tool") {
+            Some("TodoWrite") => out = Some(json!({"event_id": e.id, "items": e.detail["plan"]})),
+            Some("ExitPlanMode") => out = Some(json!({"event_id": e.id, "text": e.detail["plan_text"]})),
+            Some("TaskCreate") => tasks.push(json!({"id": e.detail["task_id"], "content": e.detail["task"]["subject"], "status": "pending"})),
+            Some("TaskUpdate") => {
+                for t in tasks.iter_mut().filter(|t| t["id"] == e.detail["task"]["taskId"]) {
+                    for (from, to) in [("status", "status"), ("subject", "content")] {
+                        if e.detail["task"][from].is_string() {
+                            t[to] = e.detail["task"][from].clone();
+                        }
+                    }
+                }
+            }
+            _ => continue,
+        }
+        if !tasks.is_empty() {
+            out = Some(json!({"event_id": e.id, "items": tasks}));
+        }
+    }
+    out
+}
+
+/// Sentences in a prompt that read like a rule the agent should keep following.
+fn constraints(prompt: &str) -> Vec<String> {
+    const MARKERS: &[&str] = &["never", "don't", "do not", "must", "always", "only", "without", "avoid", "make sure", "should not", "shouldn't", "constraint"];
+    prompt
+        .split_inclusive(['.', '\n', ';', '!'])
+        .map(|s| s.trim().trim_end_matches(['.', ';', '!']).to_owned())
+        .filter(|s| s.len() > 8 && s.len() < 400)
+        .filter(|s| {
+            let padded = format!(" {} ", s.to_lowercase().replace([',', ':'], " "));
+            MARKERS.iter().any(|m| padded.contains(&format!(" {m} ")))
+        })
+        .collect()
+}
+
+/// True if at least half of a constraint's significant words appear in the summary. A text heuristic only.
+fn mentions(summary: &str, constraint: &str) -> bool {
+    const COMMON: &[&str] = &["never", "don't", "must", "always", "only", "without", "avoid", "make", "sure", "should", "constraint", "that", "this", "with", "from", "when", "have", "them", "then", "please", "your", "into"];
+    let words = |s: &str| -> HashSet<String> {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '_').filter(|w| w.len() > 3 && !COMMON.contains(w)).map(|w| w.chars().take(6).collect()).collect()
+    };
+    let (have, want) = (words(summary), words(constraint));
+    want.is_empty() || want.iter().filter(|w| have.contains(*w)).count() * 2 >= want.len()
+}
+
+// ---------- success tests ----------
+
+/// Every project seen, with the user's name for it or a number. The path is what identifies it.
+pub fn projects(store: &Store) -> Result<Vec<Value>> {
+    let mut q = store.db.prepare_cached("SELECT path, COALESCE(name, 'Project ' || id), name IS NOT NULL FROM projects ORDER BY id")?;
+    let rows = q.query_map([], |r| Ok(json!({"path": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "renamed": r.get::<_, bool>(2)?})))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// `today` is when the user's current day began. Only the browser knows the time zone.
+pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
+    let days_ago = |ts: i64| if ts >= today { 0 } else { (today - ts + DAY - 1) / DAY };
+    let prompts = store.events("kind = 'prompt' AND actor = 'user' AND ts > ?", &[&(now - 28 * DAY)])?;
+    let mut days: Vec<(i64, usize, usize)> = vec![]; // (days ago, prompts, switches)
+    let mut prev: Option<&Event> = None;
+    for p in &prompts {
+        let ago = days_ago(p.ts);
+        if days.last().is_none_or(|d| d.0 != ago) {
+            days.push((ago, 0, 0));
+        }
+        let d = days.last_mut().expect("just pushed");
+        d.1 += 1;
+        d.2 += usize::from(prev.is_some_and(|q| q.project != p.project));
+        prev = Some(p);
+    }
+    let first: Option<i64> = store.db.query_row("SELECT MIN(ts) FROM events", [], |r| r.get(0))?;
+    let mut q = store.db.prepare_cached("SELECT acted_ts - ts FROM opens WHERE acted_ts IS NOT NULL AND ts > ? ORDER BY 1")?;
+    let acted: Vec<i64> = q.query_map(params![now - 28 * DAY], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(json!({
+        "days": days.iter().map(|d| json!({"days_ago": d.0, "prompts": d.1, "project_switches": d.2})).collect::<Vec<_>>(),
+        // Earlier days are unknown, not zero.
+        "recording_for_days": first.map(days_ago),
+        "open_to_act": {"count": acted.len(), "median_ms": acted.get(acted.len() / 2)},
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::tests::{replay, replay_into};
+
+    fn session(store: &Store) -> String {
+        sessions(store).unwrap()[0].session_id.clone()
+    }
+
+    #[test]
+    fn inbox_shows_one_item_per_need() {
+        for (name, kind) in [("approval_hook_allows", "finished"), ("approval_hook_denies", "finished"), ("compact_manual", "finished")] {
+            let (store, ..) = replay(name);
+            let i = inbox(&store, 1_100_000).unwrap();
+            assert_eq!(i.items.iter().map(|i| i.kind).collect::<Vec<_>>(), [kind], "{name}");
+            assert_eq!(i.to_review, 1);
+        }
+        // Denied in the terminal with Esc: the user was there, so nothing is needed.
+        assert!(inbox(&replay("approval_terminal_no").0, 1_100_000).unwrap().items.is_empty());
+    }
+
+    /// Adds a session whose approval is still open.
+    fn waiting(store: &mut Store, session: &str, dir: &str, command: &str, ts: i64) {
+        let mut ingest = crate::ingest::Ingest::new(crate::risk::Rules::parse(crate::risk::DEFAULT_RULES).unwrap(), "/home/user".into());
+        let base = json!({"session_id": session, "cwd": dir, "prompt_id": "p"});
+        let tool = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        for (i, extra) in [
+            json!({"hook_event_name": "SessionStart"}),
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": format!("goal of {session}")}),
+            json!({"hook_event_name": "PreToolUse", "tool_use_id": format!("call-{session}")}),
+            json!({"hook_event_name": "PermissionRequest"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = base.clone();
+            for src in [&tool, &extra] {
+                p.as_object_mut().unwrap().extend(src.as_object().unwrap().clone());
+            }
+            ingest.payload(store, "claude-code", ts + i as i64, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn inbox_order_is_critical_then_current_project_then_wait() {
+        let mut s = Store::memory();
+        waiting(&mut s, "old-other", "/b", "make", 1000);
+        waiting(&mut s, "new-other", "/b", "make", 2000);
+        waiting(&mut s, "current", "/a", "make", 3000);
+        waiting(&mut s, "critical", "/c", "rm -rf /", 4000);
+        s.set("current_project", "/a").unwrap();
+        let order = |s: &Store| inbox(s, 5000).unwrap().items.iter().map(|i| i.event["session_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(order(&s), ["critical", "current", "old-other", "new-other"]);
+
+        s.set("focus", "/a").unwrap();
+        assert_eq!(order(&s), ["critical", "current"], "focus holds everything but critical items");
+        assert_eq!(inbox(&s, 5000).unwrap().held, 2);
+        assert_eq!(card(&s, "old-other", 5000).unwrap().unwrap().needs.len(), 1, "a card ignores focus");
+        assert_eq!(s.setting("focus").unwrap().as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn card_answers_the_three_questions() {
+        let (store, ..) = replay("question_asked");
+        let id = session(&store);
+        let c = card(&store, &id, 1_100_000).unwrap().unwrap();
+        assert!(c.goal.unwrap().text.contains("red or blue"));
+        assert_eq!(c.yours.shown.last().unwrap().text, "Answered: Red");
+        assert!(!c.incomplete);
+        // After looking, nothing is new.
+        store.set_session(&id, "last_looked", 9_000_000).unwrap();
+        let c = card(&store, &id, 9_100_000).unwrap().unwrap();
+        assert!(c.yours.shown.is_empty() && c.actions == 0);
+        assert!(c.goal.is_some(), "the goal stays");
+    }
+
+    #[test]
+    fn intent_is_matched_live_and_then_exactly() {
+        for name in ["text_before_call_tui", "text_before_call_headless"] {
+            let (store, events, _) = replay(name);
+            let call = events.iter().find(|e| e.kind == Kind::ToolStart).unwrap();
+            let live = intent(&store, call).unwrap().unwrap();
+            assert_eq!(live.source, "live", "{name}");
+            assert!(live.text.contains("to test hooks"), "{name}: {}", live.text);
+            store.exec("INSERT INTO stated VALUES (?1, 'exact')", &[&call.tool_call_id]).unwrap();
+            assert_eq!(intent(&store, call).unwrap().unwrap(), Intent { text: "exact".into(), source: "transcript" });
+        }
+    }
+
+    #[test]
+    fn timeline_merges_calls_and_keeps_my_interactions() {
+        let (store, ..) = replay("approval_identical_calls");
+        let id = session(&store);
+        let t = timeline(&store, &id, &Filter::default()).unwrap();
+        let rows: Vec<&Entry> = t.turns.iter().flat_map(|t| &t.rows).collect();
+        assert_eq!(rows.iter().filter(|r| matches!(r, Entry::Action { end: Some(_), .. })).count(), 3);
+        assert!(!rows.iter().any(|r| matches!(r, Entry::Event { event } if event["kind"] == "tool_end")));
+        let mine = timeline(&store, &id, &Filter { preset: Some("mine".into()), ..Default::default() }).unwrap();
+        let kinds: Vec<String> = mine.turns.iter().flat_map(|t| &t.rows).map(|r| serde_json::to_value(r).unwrap()["event"]["kind"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(kinds, ["prompt", "approval_resolved", "approval_resolved", "approval_resolved"]);
+    }
+
+    #[test]
+    fn reads_collapse_but_risky_reads_do_not() {
+        let action = |cat: &str, level: &str| Entry::Action { event: json!({"category": cat, "risk": {"level": level}, "detail": {"tool": "Read"}}), end: None, intent: None };
+        let out = collapse(vec![action("read", "quiet"), action("read", "quiet"), action("read", "critical"), action("edit", "normal"), action("read", "quiet")]);
+        assert_eq!(out.len(), 4);
+        assert!(matches!(&out[0], Entry::Reads { label, .. } if label == "read 2 files"));
+    }
+
+    #[test]
+    fn state_uses_the_summary_and_flags_losses() {
+        let (store, ..) = replay("compact_manual");
+        let s = state(&store, &session(&store)).unwrap().unwrap();
+        assert_eq!(s["base"]["kind"], "summary");
+        assert_eq!(s["possibly_dropped"], json!([]), "this summary kept 'never delete files'");
+        assert!(!mentions("Built a parser and ran the tests.", "never touch the billing database"));
+        assert_eq!(constraints("Fix the login bug. Never touch the billing code. Thanks").len(), 1);
+        let (store, ..) = replay("question_asked");
+        assert_eq!(state(&store, &session(&store)).unwrap().unwrap()["base"]["kind"], "first_prompt");
+    }
+
+    #[test]
+    fn projects_are_numbered_until_named() {
+        let mut s = Store::memory();
+        waiting(&mut s, "a", "/first", "ls", 1000);
+        waiting(&mut s, "b", "/second", "ls", 2000);
+        s.exec("UPDATE projects SET name = 'Shop' WHERE path LIKE '%second'", &[]).unwrap();
+        waiting(&mut s, "c", "/first", "ls", 3000);
+        let names: Vec<_> = projects(&s).unwrap().iter().map(|p| p["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["Project 1", "Shop"]);
+    }
+
+    #[test]
+    fn stats_use_calendar_days() {
+        let mut s = Store::memory();
+        let midnight = 10 * DAY;
+        for (session, cwd, ts) in [("a", "/a", midnight - DAY - 100), ("b", "/b", midnight - 100), ("a", "/a", midnight)] {
+            waiting(&mut s, session, cwd, "ls", ts);
+        }
+        let v = stats(&s, midnight + 1000, midnight).unwrap();
+        assert_eq!(v["recording_for_days"], 2);
+        assert_eq!(v["days"], json!([{"days_ago": 2, "prompts": 1, "project_switches": 0}, {"days_ago": 1, "prompts": 1, "project_switches": 1}, {"days_ago": 0, "prompts": 1, "project_switches": 1}]));
+    }
+
+    #[test]
+    fn canvas_shows_state_and_keeps_places() {
+        let mut s = Store::memory();
+        waiting(&mut s, "first", "/a", "make", 1000);
+        waiting(&mut s, "second", "/b", "rm -rf /", 2000);
+        let nodes = overview(&s, 5000, false).unwrap();
+        assert_eq!(nodes.iter().map(|n| (n.session_id.as_str(), n.status, n.level)).collect::<Vec<_>>(),
+                   [("first", "approval", Some(Level::Normal)), ("second", "approval", Some(Level::Critical))], "ordered by start, not by urgency");
+        assert_eq!(card(&s, "first", 5000).unwrap().unwrap().actions, 0, "a command waiting for approval has not run");
+
+        let (s, ..) = replay("subagents_foreground");
+        let n = overview(&s, 1_100_000, false).unwrap();
+        let mut labels: Vec<_> = n[0].agents.iter().map(|a| (a.label.as_str(), a.status)).collect();
+        labels.sort();
+        assert_eq!(labels, [("Create one.txt", "done"), ("Create two.txt", "done")]);
+        assert!(overview(&s, 1_100_000 + 2 * DAY, false).unwrap().iter().all(|n| n.status == "finished"), "old sessions stay only if they need you");
+    }
+
+    #[test]
+    fn three_concurrent_sessions_stay_separate() {
+        let mut store = Store::memory();
+        for (i, n) in ["approval_two_subagents", "question_asked", "subagents_foreground"].iter().enumerate() {
+            replay_into(&mut store, n, 1_000_000 + i as i64 * 700);
+        }
+        assert_eq!(sessions(&store).unwrap().len(), 3);
+        for s in sessions(&store).unwrap() {
+            assert!(store.session(&s.session_id).unwrap().iter().all(|e| e.session_id == s.session_id));
+            assert!(card(&store, &s.session_id, 1_100_000).unwrap().unwrap().goal.is_some());
+        }
+    }
+}

@@ -1,0 +1,176 @@
+# Switchboard risk rules. Copy to ~/.switchboard/rules.toml to change them; that file replaces this one.
+#
+# A rule fires if every condition it lists holds. Rules see the command, not what a script does once
+# it runs, so no match means "no rule matched", never "safe".
+#
+#   category     event category is one of these
+#   program      program name is one of these (after removing sudo, env, xargs, sh -c and so on)
+#   args         the first non-flag arguments start with these words, e.g. ["push"]
+#   flags        any of these flags is present; "-f" also matches "-rf"
+#   arg_regex    any argument matches
+#   from         the command consumes the output of one of these programs
+#   wrapper      it was launched through one of these, e.g. ["sudo"]
+#   any_path     a path it reads or writes matches this regex
+#   write_path   a path it writes or deletes matches this regex
+#   outside      true: it writes or deletes outside the worktree and the harness scratch directory
+#   added        text added by an edit matches this regex, and the text it replaced does not
+
+# --- critical ---
+
+[[rule]]
+id = "recursive-delete-outside"
+level = "critical"
+why = "Recursive delete outside the worktree"
+program = ["rm"]
+flags = ["-r", "-R", "--recursive"]
+outside = true
+
+[[rule]]
+id = "force-push"
+level = "critical"
+why = "Force push can overwrite remote history"
+program = ["git"]
+args = ["push"]
+flags = ["-f", "--force", "--force-with-lease", "--mirror"]
+
+[[rule]]
+id = "force-push-refspec"
+level = "critical"
+why = "A +refspec is a force push"
+program = ["git"]
+args = ["push"]
+arg_regex = '^\+'
+
+[[rule]]
+id = "download-and-run"
+level = "critical"
+why = "Runs code straight from the network"
+program = ["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", ".", "python", "python3", "node", "ruby", "perl"]
+from = ["curl", "wget"]
+
+[[rule]]
+id = "credential-files"
+level = "critical"
+why = "Touches a credential file"
+any_path = '(^|/)(\.ssh/(id_[^/]*|[^/]*_key|[^/]*\.pem)|\.aws/credentials|\.netrc|\.pgpass|\.git-credentials|\.docker/config\.json|\.kube/config|\.npmrc|\.pypirc|\.cargo/credentials(\.toml)?|\.gnupg(/.*)?|\.config/gh/hosts\.yml|\.claude/\.credentials\.json|\.codex/auth\.json|\.env(\.(local|production|prod|staging))?|[^/]*\.(pem|p12|pfx|keystore))$'
+
+[[rule]]
+id = "keychain"
+level = "critical"
+why = "Reads the macOS keychain"
+program = ["security"]
+arg_regex = '^(find-(generic|internet)-password|dump-keychain|export)$'
+
+[[rule]]
+id = "infrastructure-change"
+level = "critical"
+why = "Changes deployed infrastructure"
+program = ["kubectl", "helm", "terraform", "tofu", "pulumi", "cdk", "ansible-playbook"]
+arg_regex = '^(apply|delete|destroy|replace|patch|scale|rollout|drain|install|upgrade|uninstall|rollback|up|deploy|.*\.ya?ml)$'
+
+[[rule]]
+id = "deploy"
+level = "critical"
+why = "Deploys to a hosted service"
+program = ["fly", "flyctl", "vercel", "netlify", "wrangler", "gcloud", "heroku", "railway", "firebase", "serverless", "sls", "cap", "eb"]
+arg_regex = '^(deploy|--prod|--production|release|promote|publish|up)$'
+
+[[rule]]
+id = "publish-package"
+level = "critical"
+why = "Publishes a package"
+program = ["npm", "pnpm", "yarn", "cargo", "twine", "gem", "poetry", "uv"]
+arg_regex = '^(publish|upload|push)$'
+
+[[rule]]
+id = "database-destructive"
+level = "critical"
+why = "Destructive database statement"
+program = ["psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "clickhouse-client"]
+arg_regex = '(?i)\b(drop|truncate|delete\s+from|alter\s+table|update\s+\S+\s+set|flushall|flushdb|dropDatabase|deleteMany)\b'
+
+[[rule]]
+id = "database-production"
+level = "critical"
+why = "Database command that names production"
+program = ["psql", "mysql", "mariadb", "mongosh", "mongo", "redis-cli", "clickhouse-client", "pg_restore", "dropdb"]
+arg_regex = '(?i)prod'
+
+[[rule]]
+id = "disk-tools"
+level = "critical"
+why = "Can overwrite a disk"
+program = ["mkfs", "diskutil", "fdisk", "parted", "dd"]
+arg_regex = '(?i)^(of=/dev/.*|erase.*|partition.*|/dev/.*)$'
+
+# --- high ---
+
+[[rule]]
+id = "write-outside"
+level = "high"
+why = "Writes outside the worktree"
+outside = true
+
+[[rule]]
+id = "dependency-files"
+level = "high"
+why = "Changes dependencies or a lockfile"
+write_path = '(^|/)(Cargo\.(toml|lock)|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|flake\.lock)$'
+
+[[rule]]
+id = "dependency-commands"
+level = "high"
+why = "Installs or changes dependencies"
+program = ["cargo", "npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "go", "gem", "bundle", "brew", "apt", "apt-get"]
+arg_regex = '^(add|remove|rm|install|i|uninstall|update|upgrade|get)$'
+
+[[rule]]
+id = "ci-config"
+level = "high"
+why = "Changes CI configuration"
+write_path = '(^|/)(\.github/(workflows|actions)/.*|\.gitlab-ci\.yml|\.circleci/.*|Jenkinsfile|azure-pipelines\.yml|\.buildkite/.*|\.travis\.yml)$'
+
+[[rule]]
+id = "deleted-tests"
+level = "high"
+why = "Deletes test files"
+program = ["rm", "git rm"]
+write_path = '(^|/)(tests?|__tests__|spec)(/|$)|(_test|_spec|\.test|\.spec|(^|/)test_[^/]*)\.[a-z]+$'
+
+[[rule]]
+id = "new-unsafe"
+level = "high"
+why = "Adds an unsafe block"
+write_path = '\.rs$'
+added = '\bunsafe\b\s*(\{|fn|impl|trait|extern)'
+
+[[rule]]
+id = "discards-work"
+level = "high"
+why = "Can discard uncommitted work or commits"
+program = ["git"]
+arg_regex = '^(--hard|clean|-D|filter-branch|filter-repo)$'
+
+[[rule]]
+id = "root"
+level = "high"
+why = "Runs as root"
+wrapper = ["sudo", "doas"]
+
+# --- categories ---
+# Used to classify shell commands. Two words match a program and its subcommand; the longest match wins.
+# Anything not listed is "execute". A command line gets the strongest category of its parts:
+# read < edit < vcs < network < execute.
+
+[categories]
+read = [
+  "ls", "cat", "bat", "head", "tail", "less", "more", "grep", "rg", "ag", "ack", "find", "fd", "tree", "wc", "file", "stat",
+  "du", "df", "pwd", "echo", "printf", "which", "type", "command", "whoami", "date", "env", "printenv", "uname", "sort", "uniq", "cut",
+  "tr", "awk", "sed", "jq", "yq", "diff", "cmp", "basename", "dirname", "realpath", "readlink", "cd", "pushd", "popd", "true", "false",
+  "test", "[", "sleep", "seq", "column", "nl", "xxd", "hexdump", "shasum", "md5", "ps", "lsof", "tee", "export", "set", "unset", "wait", "exit",
+  "git status", "git log", "git diff", "git show", "git blame", "git grep", "git ls-files", "git rev-parse", "git describe",
+  "git cat-file", "git shortlog", "git reflog", "cargo metadata", "cargo tree",
+]
+edit = ["touch", "mkdir", "rmdir", "mv", "cp", "rm", "ln", "chmod", "chown", "truncate", "install", "patch"]
+vcs = ["git", "hg", "svn", "jj", "gh", "glab"]
+network = ["curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "telnet", "ping", "dig", "nslookup", "host"]

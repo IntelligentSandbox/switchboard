@@ -1,0 +1,7 @@
+{"spawn_env": {"CLAUDE_CODE_SESSION_ID": "a6b0aed2-cc14-4257-a161-827de054f4a8", "CLAUDE_PROJECT_DIR": "/work/project"}}
+{"jsonrpc": "2.0", "id": "server-discover-probe-1", "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "title": "Claude Code", "version": "2.1.358", "description": "Anthropic's agentic coding tool", "websiteUrl": "https://claude.com/claude-code"}, "io.modelcontextprotocol/clientCapabilities": {"roots": {"listChanged": true}, "elicitation": {"form": {}, "url": {}}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}}}
+{"method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}, "elicitation": {"form": {}, "url": {}}}, "clientInfo": {"name": "claude-code", "title": "Claude Code", "version": "2.1.358", "description": "Anthropic's agentic coding tool", "websiteUrl": "https://claude.com/claude-code"}}, "jsonrpc": "2.0", "id": 0}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"method": "tools/list", "jsonrpc": "2.0", "id": 1}
+{"method": "tools/call", "params": {"name": "whoami", "arguments": {}, "_meta": {"claudecode/toolUseId": "toolu_011y5uwcaCRhjgNT6vLP9oQr", "progressToken": 2}}, "jsonrpc": "2.0", "id": 2}
+{"method": "tools/call", "params": {"name": "whoami", "arguments": {}, "_meta": {"claudecode/toolUseId": "toolu_01VJP8hS1F1d54o5qAJMmhPn", "progressToken": 3}}, "jsonrpc": "2.0", "id": 3}

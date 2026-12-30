@@ -1,0 +1,216 @@
+//! SQLite storage. `raw` and `events` are append-only; the other tables hold the user's own state
+//! and facts copied from transcripts.
+use crate::event::{Actor, Category, Draft, Event, Kind, Level, Risk};
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
+use std::path::Path;
+
+/// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
+const MIGRATIONS: [&str; 2] = [V1, V2];
+
+const V1: &str = "
+CREATE TABLE raw (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, harness TEXT NOT NULL, body TEXT NOT NULL
+);
+CREATE TABLE events (
+  id INTEGER PRIMARY KEY, host_id TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL,
+  agent_id TEXT, parent_agent_id TEXT, turn_id TEXT, tool_call_id TEXT,
+  ts INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, category TEXT NOT NULL, summary TEXT NOT NULL,
+  risk_level TEXT NOT NULL, risk_rules TEXT NOT NULL, detail TEXT NOT NULL,
+  cwd TEXT, project TEXT, raw_ref INTEGER NOT NULL REFERENCES raw(id), ref_id INTEGER REFERENCES events(id)
+);
+CREATE INDEX events_session ON events(session_id, ts, id);
+CREATE INDEX events_kind ON events(kind, ts);
+CREATE INDEX events_call ON events(tool_call_id) WHERE tool_call_id IS NOT NULL;
+CREATE INDEX events_ref ON events(ref_id) WHERE ref_id IS NOT NULL;
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TABLE texts (
+  session_id TEXT NOT NULL, message_id TEXT NOT NULL, agent_id TEXT, turn_id TEXT,
+  ts INTEGER NOT NULL, body TEXT NOT NULL, raw_ref INTEGER NOT NULL, PRIMARY KEY (session_id, message_id)
+);
+CREATE TABLE stated (tool_call_id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE sessions (
+  session_id TEXT PRIMARY KEY, last_looked INTEGER, note TEXT, context_used INTEGER
+);
+CREATE TABLE cleared (event_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE opens (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, project TEXT, ts INTEGER NOT NULL, acted_ts INTEGER);
+";
+
+const V2: &str = "
+CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT);
+INSERT INTO projects (path) SELECT project FROM events WHERE project IS NOT NULL GROUP BY project ORDER BY MIN(id);
+CREATE TABLE archive (
+  id INTEGER PRIMARY KEY, session_id TEXT UNIQUE, project TEXT, title TEXT NOT NULL, body TEXT NOT NULL,
+  saved INTEGER NOT NULL, updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+);
+";
+
+pub struct Store {
+    pub db: Connection,
+    pub host_id: String,
+}
+
+/// Everything about an event that is not in the draft.
+pub struct Extra {
+    pub ts: i64,
+    pub harness: String,
+    pub raw_ref: i64,
+    pub ref_id: Option<i64>,
+    pub parent_agent_id: Option<String>,
+    pub project: Option<String>,
+    pub risk: Risk,
+}
+
+impl Store {
+    pub fn open(path: &Path, host_id: String) -> Result<Self> {
+        Self::init(Connection::open(path)?, host_id)
+    }
+
+    #[cfg(test)]
+    pub fn memory() -> Self {
+        Self::init(Connection::open_in_memory().unwrap(), "test-host".into()).unwrap()
+    }
+
+    fn init(db: Connection, host_id: String) -> Result<Self> {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.set_prepared_statement_cache_capacity(64);
+        let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
+        if version > MIGRATIONS.len() {
+            bail!("database version {version} is newer than this sb supports ({})", MIGRATIONS.len());
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+            db.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
+        }
+        Ok(Store { db, host_id })
+    }
+
+    pub fn add_raw(&self, ts: i64, harness: &str, body: &str) -> Result<i64> {
+        self.db.prepare_cached("INSERT INTO raw (ts, harness, body) VALUES (?, ?, ?)")?.execute(params![ts, harness, body])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn raw(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT body FROM raw WHERE id = ?", [id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn add_event(&self, d: &Draft, x: &Extra) -> Result<i64> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO events (host_id, harness, session_id, agent_id, parent_agent_id, turn_id, tool_call_id, ts, kind, actor,
+                 category, summary, risk_level, risk_rules, detail, cwd, project, raw_ref, ref_id)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            )?
+            .execute(params![
+                self.host_id, x.harness, d.session_id, d.agent_id, x.parent_agent_id, d.turn_id, d.tool_call_id, x.ts,
+                d.kind.as_str(), d.actor.as_str(), d.category.as_str(), d.summary, x.risk.level.as_str(),
+                serde_json::to_string(&x.risk.rules)?, d.detail.to_string(), d.cwd, x.project, x.raw_ref, x.ref_id,
+            ])?;
+        let id = self.db.last_insert_rowid();
+        if let Some(p) = &x.project {
+            self.exec("INSERT OR IGNORE INTO projects (path) VALUES (?)", &[p])?;
+        }
+        Ok(id)
+    }
+
+    /// Events matching a SQL condition, oldest first. `cond` is always a literal from this crate.
+    pub fn events(&self, cond: &str, args: &[&dyn ToSql]) -> Result<Vec<Event>> {
+        let mut q = self.db.prepare_cached(&format!("SELECT * FROM events e WHERE {cond} ORDER BY ts, id"))?;
+        let rows = q.query_map(args, event_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn event(&self, id: i64) -> Result<Option<Event>> {
+        Ok(self.events("id = ?", &[&id])?.pop())
+    }
+
+    pub fn session(&self, id: &str) -> Result<Vec<Event>> {
+        self.events("session_id = ?", &[&id])
+    }
+
+    /// Requests and questions that nothing has answered yet.
+    pub fn open_requests(&self, session: Option<&str>) -> Result<Vec<Event>> {
+        const OPEN: &str = "kind IN ('approval_requested', 'question_asked') AND NOT EXISTS (SELECT 1 FROM events r WHERE r.ref_id = e.id)";
+        match session {
+            Some(s) => self.events(&format!("session_id = ? AND {OPEN}"), &[&s]),
+            None => self.events(OPEN, &[]),
+        }
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.prepare_cached("SELECT value FROM settings WHERE key = ?")?.query_row([key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2")?
+            .execute([key, value])?;
+        Ok(())
+    }
+
+    /// Sets one column of the user's state for a session. `column` is always a literal from this crate.
+    pub fn set_session(&self, session: &str, column: &str, value: impl ToSql) -> Result<()> {
+        let sql = format!("INSERT INTO sessions (session_id, {column}) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET {column} = ?2");
+        self.db.prepare_cached(&sql)?.execute(params![session, value])?;
+        Ok(())
+    }
+
+    pub fn exec(&self, sql: &str, args: &[&dyn ToSql]) -> Result<usize> {
+        Ok(self.db.prepare_cached(sql)?.execute(args)?)
+    }
+}
+
+fn event_row(r: &Row) -> rusqlite::Result<Event> {
+    let text = |c: &str| r.get::<_, String>(c);
+    Ok(Event {
+        id: r.get("id")?,
+        host_id: text("host_id")?,
+        harness: text("harness")?,
+        session_id: text("session_id")?,
+        agent_id: r.get("agent_id")?,
+        parent_agent_id: r.get("parent_agent_id")?,
+        turn_id: r.get("turn_id")?,
+        tool_call_id: r.get("tool_call_id")?,
+        ts: r.get("ts")?,
+        kind: Kind::parse(&text("kind")?).unwrap_or(Kind::ToolStart),
+        actor: Actor::parse(&text("actor")?).unwrap_or(Actor::System),
+        category: Category::parse(&text("category")?).unwrap_or(Category::Other),
+        summary: text("summary")?,
+        risk: Risk {
+            level: Level::parse(&text("risk_level")?).unwrap_or(Level::High),
+            rules: serde_json::from_str(&text("risk_rules")?).unwrap_or_default(),
+        },
+        detail: serde_json::from_str(&text("detail")?).unwrap_or_default(),
+        cwd: r.get("cwd")?,
+        project: r.get("project")?,
+        raw_ref: r.get("raw_ref")?,
+        ref_id: r.get("ref_id")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_keep_events_and_number_projects_in_order() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("{V1} PRAGMA user_version = 1;")).unwrap();
+        for p in ["/z", "/a", "/z"] {
+            db.execute_batch(&format!(
+                "INSERT INTO raw (ts, harness, body) VALUES (1, 'h', '{{}}');
+                 INSERT INTO events (host_id, harness, session_id, ts, kind, actor, category, summary, risk_level, risk_rules, detail, project, raw_ref)
+                 VALUES ('x', 'h', 's', 1, 'prompt', 'user', 'user', '', 'quiet', '[]', '{{}}', '{p}', 1);"
+            ))
+            .unwrap();
+        }
+        let s = Store::init(db, "x".into()).unwrap();
+        let paths: Vec<String> = s.db.prepare("SELECT path FROM projects ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(paths, ["/z", "/a"]);
+        assert_eq!(s.session("s").unwrap().len(), 3);
+        let too_new = Connection::open_in_memory().unwrap();
+        too_new.execute_batch("PRAGMA user_version = 99").unwrap();
+        assert!(Store::init(too_new, "x".into()).is_err());
+    }
+}

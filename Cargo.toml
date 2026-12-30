@@ -1,0 +1,29 @@
+[package]
+name = "sb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "An attention queue for coding agents"
+repository = "https://github.com/IntelligentSandbox/switchboard"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+brush-parser = "0.5"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+getrandom = "0.3"
+regex = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+similar = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time", "signal", "io-util", "fs"] }
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

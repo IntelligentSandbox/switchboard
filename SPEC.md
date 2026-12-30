@@ -1,0 +1,344 @@
+# Switchboard (working name)
+
+Protects my attention while several coding agents work on different things. It decides what deserves an interruption, and gets me back up to speed quickly when I switch.
+
+## Problem
+
+Running agents on different tasks makes me the bottleneck. Every switch costs me: I have to rebuild what the task was, what the agent did, and what it needs. Agents also interrupt at random, so I switch more often than the work requires.
+
+**Success tests:**
+1. Returning to a session after an hour, I can say within 15 seconds what it is for, what changed, and what it needs from me.
+2. I switch between projects less often than before, not just faster.
+
+**Feature test:** every feature must reduce the number of switches or the cost of one. Otherwise it waits.
+
+## Status
+
+Updated 2026-12-29. Tested on macOS with Claude Code 2.1.358.
+
+| Milestone | Status |
+|---|---|
+| M0: spike | Done. Findings in `docs/hooks.md`; remote approval is viable |
+| M1: read-only, Claude Code | **Built.** Finished once a week of real use meets both success tests |
+| M2 to M7 | Not started |
+
+M1 in detail:
+
+- [x] Shim, daemon, append-only event log, redaction, `sb install` and `sb uninstall`
+- [x] Risk rules, with every flag showing the rule that fired
+- [x] Map, next-up queue, re-entry card, timeline, reconstructed state, interruption rules
+- [x] Three concurrent sessions display correctly, and survive the daemon being killed
+- [x] Shim overhead under 20 ms p95 (measured: 3.7 ms)
+- [ ] Both success tests hold after a week of real use
+
+Added during M1, beyond the original plan: project names, the Archive, the line view of the timeline, and a Makefile.
+
+Not built yet from the sections below: labels, and filters by function. Not tested: Linux, real task lists in the State view.
+
+## Not building
+
+- A terminal multiplexer. herdr, tmux or a plain terminal owns the PTY. Switchboard talks to them through adapters and must stay useful with none installed.
+- An agent, orchestrator or auto-approver.
+- A sandbox. Risk flags are advisory (see Risk).
+- Hosted service, accounts or a mobile app.
+
+## Architecture
+
+    harness hook -> `sb hook` shim -> local daemon -> SQLite + blob store -> local web UI
+                                          |
+                                          +-> terminal adapters (optional): herdr, tmux
+                                          +-> `sb mcp`: lets agents fetch handoffs
+
+One Rust binary, `sb`, with subcommands: `daemon`, `hook`, `install`, `uninstall`, `url`, and `mcp` from M6.
+
+- **Shim:** reads hook JSON on stdin and forwards it over a Unix socket. If the daemon is down it exits 0 with no output, so the harness behaves as if Switchboard were not installed.
+- **Daemon:** normalizes events, scores risk, computes diffs, holds pending approvals.
+- **UI:** served by the daemon on loopback only, with a per-install token and Origin checks, because it can approve commands.
+  It stays a plain web client of the daemon's API, so a desktop shell can wrap it later unchanged.
+- **Harness adapters:** one module per harness (Claude Code, Codex). Raw payloads are always stored next to the normalized event so adapters can be fixed and replayed. Each adapter declares what it supports (approve, inject context, subagents), and the UI hides what is missing.
+- **Terminal adapters:** see Extension points. Nothing in the core may depend on one.
+
+### Extension points
+
+Three separate interfaces, so a tool can implement any subset:
+
+| Interface | Direction | Purpose | Implementations |
+|---|---|---|---|
+| `EventSource` | in | produces normalized events | Claude Code, Codex, any multiplexer |
+| `TerminalControl` | out | `list_panes`, `focus`, `send_text` | herdr, tmux, my own multiplexer later |
+| Daemon API | out | subscribe to events, status and risk | web UI, desktop shell, a multiplexer sidebar |
+
+- In-tree adapters are Rust traits. Out-of-tree tools use the same versioned JSON messages over the daemon's Unix socket.
+- A future multiplexer of mine is a separate program that uses these interfaces: it reports pane and process events as an `EventSource`, accepts commands through `TerminalControl`, and shows Switchboard status by subscribing to the daemon API. It gets no private access.
+- Key sessions by harness session ID, never by pane ID. A pane is an optional attribute, since sessions can move or have no pane.
+- Building both herdr and tmux adapters is the test that `TerminalControl` is general. Add no other abstraction for the multiplexer until it exists.
+
+### Event model
+
+Append-only. Everything in the UI is derived from it.
+
+    Event { id, host_id, harness, session_id, agent_id?, parent_agent_id?, turn_id?,
+            tool_call_id?, ts, kind, actor, category, summary, risk, detail,
+            cwd?, project?, ref_id?, raw_ref }
+
+    detail: JSON the views need, such as the command, path or question
+    project: the main repository, shared by its worktrees
+    ref_id: the event this one completes, such as the request an answer belongs to
+
+    actor: user | agent | subagent | system
+    category: user | read | edit | execute | network | vcs | delegate | memory | other
+
+    kind: session_start | prompt | tool_start | tool_end | tool_error
+        | approval_requested | approval_resolved | question_asked | question_answered
+        | interrupted | handoff_created | handoff_delivered
+        | subagent_start | subagent_stop
+        | context_compacted | check_result
+        | instructions_loaded | memory_changed | artifact_saved
+        | code_changed | turn_end | session_end
+
+Include `host_id` from day one, even though v1 is single-machine.
+
+## Views
+
+Graphical first: a view shows shapes, states and counts, and text waits one click away. Anything unfamiliar explains itself on hover.
+
+1. **Map (home).** A frame per project, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
+2. **Next up.** One item at a time above the map, with a count of the rest and the full list one click away. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
+3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
+   - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
+   - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
+4. **Current state.** What the agent is likely working from now (see Agent state).
+5. **Archive.** Saved conversations and notes (see Archive).
+6. **Changes** (M3). Entity-level diff, with the line diff one click away.
+7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
+
+**Project names.** A project is identified by its path and shown as "Project N" until I rename it, with the folder name beside it.
+
+### Re-entry card
+
+Every session opens on this card, not on the timeline. It must fit without scrolling:
+
+- **Goal:** my original prompt for the task, in my words
+- **My note:** optional one-liner I left when switching away ("check the retry logic next")
+- **Since you last looked:** functions changed, decisions, failures
+- **Needs from you:** the one question or decision, with its risk
+
+The card is the entry point, not the limit. Depth is always one step away:
+
+    card -> timeline -> single event (full command, output, diff) -> raw payload
+
+- Every line on the card links to the exact timeline events behind it, with surrounding context.
+- One key toggles card and timeline. The timeline opens at "since you last looked", with earlier history above it.
+- Going back returns to the same card and scroll position, so digging in never loses my place.
+
+"Last looked" is tracked per session. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
+
+### Interruptions
+
+| When | What |
+|---|---|
+| Immediately | critical-risk approvals |
+| At my next break | other approvals, questions, failures |
+| Never notified, waits in the inbox | finished work, progress |
+
+- Notifications are off until I turn them on, separately for critical approvals and for breaks.
+- A break is when I finish the current item, or a timer I set (default 25 minutes). "Focus on this project" holds everything else except critical items.
+- A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
+- Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
+
+### Labels and filters
+
+- **Categories** are assigned automatically by the adapter, one per event. Shell commands are classified by the same parser the risk rules use; unknown commands are `execute`.
+- **Labels** are mine: free text, several per event or session, stored in a separate table so the event log stays append-only.
+- Filter by category, actor, risk, label, agent, file or function, and time. Filters combine and live in the URL, so a view can be bookmarked.
+- User interactions (prompts, approvals, answers, interrupts) are never collapsed. A "my interactions" filter shows only these, as an outline of the session.
+- Built-in presets: Needs me, My interactions, Changes only, Risky.
+
+## Intent
+
+Intent is what the agent *said*, never inferred hidden reasoning. Sources, in order: the user prompt, the current plan or task item, the assistant text just before the call, the tool call's own description field. Label it "stated" and link to the source text. If there is none, show "no stated intent".
+
+## Agent state and compaction
+
+On `PostCompact`, Claude Code passes `compact_summary`, the summary that replaces the conversation. Store every one as `context_compacted`.
+
+The Current state view shows, in order:
+1. the latest compaction summary, or the first prompt if there has been none
+2. instruction files loaded, including those reloaded after compaction
+3. what has happened since: prompts, actions, files changed
+4. current plan or task item, and the approximate context used if the harness reports it
+
+Also:
+- Mark compactions on the timeline and diff consecutive summaries.
+- Flag likely losses: constraints from my prompts that have no match in the summary. This is a text heuristic, so label it "possibly dropped".
+- A summary can seed a handoff.
+- Title the view "Reconstructed state". It is not the exact context window: system prompts, tool definitions and retained messages may be missing. Harnesses that do not expose a summary show items 2 to 4 only.
+
+## Risk
+
+Deterministic rules in a TOML file. No LLM scoring in v1. Every flag shows the rule that fired.
+
+| Level | Examples |
+|---|---|
+| Critical | recursive delete outside the worktree, force push, `curl \| sh`, reading credential files, production deploy or database commands |
+| High | writes outside the worktree, dependency or lockfile changes, CI config, deleted tests, new `unsafe` |
+| Normal | edits inside the worktree, builds, tests |
+| Quiet | reads, searches |
+
+Unparseable shell is High, not Normal. The rules see the command, not what a script does once it runs, so the UI must never say "safe", only "no rule matched".
+
+## Code changes
+
+- Use `sem-core` for entity extraction and diffing. Do not write an AST differ or draw raw ASTs.
+- Languages: Rust first; line diff for everything else.
+- Rust flags: public signature changed, `unsafe` added, `unwrap`/`expect` added outside tests, test removed or ignored, dependency added.
+- Attribution: snapshot affected files before and after each mutating tool call. If two sessions share a worktree, mark the change "ambiguous" instead of guessing. Recommend one worktree per agent.
+
+## Memory and artifacts
+
+- **Memory** means instruction and memory files: which were loaded, and a diff when an agent edits one.
+- **Artifacts:** save files written to the harness scratch directory, temp directories, or untracked in the worktree. Store by content hash, linked to the tool call that made them. Respect `.gitignore`, with a size cap (5 MB) and retention (30 days).
+- Redact known secret patterns before writing anything to disk, raw payloads included. Data files are mode 0600.
+
+## Archive
+
+A place to keep conversations and context, because harnesses delete old transcripts.
+
+- **What I can add:** any session's conversation, with one button, or a note of my own (pasted text, decisions, context from elsewhere).
+- **Save all conversations** is a setting, off by default. When on, each conversation is saved from then on and updated after every turn.
+- **What is saved:** my words, the agent's words, compaction summaries and one line per action. Not tool output or hidden reasoning. Secrets are redacted first.
+- The adapter reads the harness's transcript, because the event log misses anything said while the daemon was down.
+- One entry per conversation. Saving again updates it and keeps a title I changed.
+- Deleting an entry removes its contents, and automatic saving does not bring it back. The event log is separate and stays.
+- Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
+
+## Context handoff
+
+Save what one agent learned and give it to another, across harnesses.
+
+**Approach:** a structured handoff, not a transcript copy. Transcripts are harness-specific, large, and carry dead ends. A handoff is short, editable Markdown:
+
+- goal, and constraints I gave
+- decisions made, and approaches that failed
+- files and functions changed, key files read
+- open items
+- repo, branch, commit SHA, and links to the source events
+
+Files, functions, commit and my prompts come straight from the event log. Decisions, failed approaches and open items come from the source agent, which submits a draft through `sb mcp` when I ask it to, or from me. Mark those as agent-written.
+
+**Delivery.** Only the idle-session case needs a terminal adapter:
+
+| Target | Method |
+|---|---|
+| New session | `SessionStart` hook adds the handoff |
+| Running session | added by hook when I send my next prompt, or the agent fetches it through `sb mcp` |
+| Idle session, no typing | terminal adapter sends a prompt (herdr, tmux) |
+| Anything else | copy to clipboard |
+
+**Rules:**
+- I preview and edit every handoff, and choose its recipient. Agents cannot push to each other in v1, and `sb mcp` serves only handoffs addressed to the calling session.
+- Treat the contents as untrusted: one agent may have read a malicious page. Deliver it as quoted reference material and never let it change permissions.
+- Redact secrets. Warn if the target's commit differs from the handoff's.
+- Default budget 2,000 tokens. Claude Code caps hook-added context at 10,000 characters, so enforce that too. Longer material is a file the agent can read.
+
+## Multiple machines
+
+Hooks run where the agent runs, so every machine that runs agents needs `sb` installed. A multiplexer carries terminals between machines; Switchboard carries events. Neither replaces the other.
+
+    laptop:  sb daemon (hub) + web UI  <--SSH--  workstation: sb daemon + herdr/tmux
+                                       <--SSH--  VPS:         sb daemon + herdr/tmux
+
+- One daemon is the hub; the others forward events to it. All traffic goes over SSH. Nothing listens on a public port.
+- Replies and approvals route back to the daemon on the agent's host, which talks to that host's own multiplexer. The hub never drives a remote multiplexer directly.
+- If a host disconnects, show its last state as stale and disable actions on it. Its agents keep running and fall back to their own prompts.
+- Until this milestone, view a remote machine by forwarding its UI port over SSH, one tab per machine.
+
+## Approvals
+
+- The harness's permission rules stay in force. Switchboard only relays my decision.
+- Show the exact command, working directory, stated intent and matched rules.
+- A decision applies to one tool call ID. No bulk approval, no "always allow" in v1.
+- On timeout, daemon crash or disconnect, fall back to the harness's own prompt. Never default to allow.
+- Critical actions need a second confirmation.
+
+## Milestones
+
+Stop after each one and use it for real work before continuing.
+
+**M0: spike (throwaway code).** Answer these against the installed Claude Code version and record the results in `docs/hooks.md`, with captured payloads as test fixtures:
+1. While a `PermissionRequest` hook waits, can I still answer in the terminal? Which answer wins?
+2. What happens on hook timeout?
+3. In auto-approve and bypass modes, does `PreToolUse` returning `ask` still prompt?
+4. Which fields link a tool call to its subagent and turn?
+5. Is assistant text before a tool call available from hooks, or only from the transcript?
+6. Does the agent reliably use context added by `SessionStart` and `UserPromptSubmit` hooks?
+7. How can `sb mcp` tell which session is calling it?
+8. Does `PostCompact` fire for both manual and automatic compaction, and does `compact_summary` match what the transcript records?
+
+If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal" instead of remote approval.
+
+**M1: read-only, one machine, Claude Code.** Shim, daemon, event log, inbox, session timeline, risk rules, current state view with compaction summaries, re-entry card, interruption rules.
+*Done when:* after a week of real use both success tests hold, three concurrent sessions display correctly, killing the daemon never disturbs an agent, and shim overhead is under 20 ms p95.
+
+**M2: second harness.** Codex, read-only. It comes early because other people will use this: it proves the event model is not Claude-shaped.
+*Done when:* it needed only a new adapter. If the event model had to change, fix the model now.
+
+**M3: semantic changes.** `sem-core`, Rust flags, artifact capture.
+*Done when:* I can go from a changed function to the tool call and prompt behind it, and back.
+
+**First public release here,** as an installable package. See Adoption.
+
+**M4: respond.** Approve or deny from the inbox; reply and jump-to-pane through the herdr and tmux adapters.
+*Done when:* tests cover timeout, double answer, stale approval and daemon crash, and none of them results in an allow.
+
+**M5: multiple machines.** Hub and forwarding as described above. Hosts spool events while offline and resume by sequence number.
+*Done when:* agents on two machines appear in one inbox, I can answer either, and dropping the network loses no events and approves nothing.
+
+**M6: context handoff.** Create, edit, deliver, including across machines.
+*Done when:* a Claude Code session's handoff starts a Codex session that continues the task without re-reading everything, with no multiplexer installed.
+
+**M7: desktop app.** Tauri shell around the same UI, for tray status and native notifications. Tauri over Electron: the backend is already Rust and the download is smaller. Trade-off: it uses each OS's own webview, so test the UI on each.
+
+## Adoption
+
+- Useful within 2 minutes: `sb install` detects harnesses, shows the exact config changes, and asks before writing.
+- `sb uninstall` restores the original config exactly, from a copy saved at install.
+- Until the first public release, install from source with the Makefile: `make install start`.
+- **Installable package (first public release):**
+  - One command, `curl -fsSL <release URL>/install.sh | sh`, with no Rust needed. It picks the prebuilt binary for the system, checks its SHA-256, puts `sb` in `~/.local/bin`, then runs `sb install`. Never needs `sudo`.
+  - New subcommands `sb service install` and `sb service uninstall` start the daemon at login and restart it after a crash: a launchd agent in `~/Library/LaunchAgents` on macOS, a systemd user unit on Linux. Like `sb install`, they show the file and ask first.
+  - `sb uninstall` also removes the service. Updating is the same command again.
+  - macOS binaries are signed and notarized. CI builds and publishes them from a git tag.
+  - *Done when:* on a clean machine, one command gives a running daemon that survives a reboot, and uninstalling leaves nothing behind except `~/.switchboard`.
+- macOS and Linux first. Open source (Apache-2.0 or MIT). No account, no telemetry, everything local.
+- Document the adapter interface and ship recorded payload fixtures, so contributors can add a harness without having it installed.
+- Version the event schema and the local API from the first release.
+
+## Later
+
+**Tests and formal verification.** Show evidence beside each changed function.
+- One `check_result` event for everything (tests, Clippy, Miri, Kani, Verus): tool, command, status, scope, code version (content hash) and who ran it.
+- Mark a result stale as soon as the code it covered changes.
+- Keep three things distinct: the agent *claimed* it passed, Switchboard *observed* the run, Switchboard *re-ran* it.
+- For proofs, show the property in plain language, its assumptions and any bounds, not just a green tick. A proof is only as good as its specification.
+- Flag changes to the test, specification or assumption made in the same session as the code it checks.
+- Start with observed test runs, then Kani. Reserve the event kind now; build nothing else yet.
+
+**Others:** my own multiplexer, Agent Trace export, conflict warnings when two agents touch the same function, stated-versus-actual drift detection, more languages, a reusable handoff library.
+
+## Instructions for Claude Code
+
+- M0 is done and M1 is built. Do not start M2 until M1's week of real use is over and both success tests hold.
+- Keep the Status section current.
+- Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
+- Test adapters by replaying recorded payloads.
+- Keep docs lean. Ask before adding a service, a queue or a second database.
+
+## References
+
+- Claude Code hooks: https://code.claude.com/docs/en/hooks
+- Codex hooks: https://learn.chatgpt.com/docs/hooks
+- herdr socket API: https://herdr.dev/docs/socket-api/
+- herdr machines: https://herdr.dev/docs/connecting-machines/
+- sem / sem-core: https://github.com/ataraxy-labs/sem
+- Agent Trace: https://github.com/cursor/agent-trace

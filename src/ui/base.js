@@ -1,0 +1,247 @@
+// Shared pieces. Agent text is untrusted, so it only ever goes in as text nodes.
+
+export function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x);
+    else if (k === "title") { if (v) el.dataset.tip = v; }
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false).map((c) => (c instanceof Node ? c : String(c))));
+  return el;
+}
+
+const PATHS = {
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  bell: "M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0",
+  belloff: "M6 9a6 6 0 0 1 9-5M18 9c0 6 2 7 2 7H8M10 20a2 2 0 0 0 4 0M3 3l18 18",
+  chart: "M5 20v-7M12 20V5M19 20v-11",
+  gear: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM12 8v5M12 16v.01",
+  question: "M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4M12 17.5v.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18",
+  alert: "M12 4l9 16H3zM12 10v4M12 17v.01",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  spark: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18",
+  pause: "M9 6v12M15 6v12",
+  moon: "M19 14a8 8 0 1 1-9-10 6.5 6.5 0 0 0 9 10",
+  eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5",
+  pencil: "M4 20l1-4L16 5l3 3L8 19z",
+  terminal: "M4 6l6 6-6 6M12 18h8",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+  branch: "M6 4v16M6 14c8 0 11-2 11-7M17 4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3",
+  agents: "M12 4v5M12 9H6v6M12 9h6v6M4 15h4v4H4zM16 15h4v4h-4z",
+  user: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4.5 20c.5-4 3.5-6 7.5-6s7 2 7.5 6",
+  book: "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM5 17a2 2 0 0 1 2-2h12",
+  layers: "M12 4l9 5-9 5-9-5zM3 14l9 5 9-5",
+  dot: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  x: "M6 6l12 12M18 6L6 18",
+  target: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  chevron: "M9 6l6 6-6 6",
+  wide: "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7",
+  clock: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2",
+  note: "M5 4h14v10l-6 6H5zM19 14h-6v6",
+  archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
+  download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+  list: "M9 6h11M9 12h11M9 18h11M4.5 6v.01M4.5 12v.01M4.5 18v.01",
+  line: "M3 12h4M11 12h2M17 12h4M9 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4M15 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  refresh: "M19 12a7 7 0 1 1-2-5M19 4v4h-4",
+  filter: "M4 6h16M7 12h10M10 18h4",
+};
+export function icon(name, className = "") {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon " + className);
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", PATHS[name] || PATHS.dot);
+  svg.append(p);
+  return svg;
+}
+
+const token = (() => {
+  const m = location.hash.match(/^#token=([0-9a-f]+)/);
+  if (m) {
+    localStorage.setItem("token", m[1]);
+    history.replaceState(null, "", "/#/");
+  }
+  return localStorage.getItem("token") || "";
+})();
+export const auth = { Authorization: "Bearer " + token };
+
+export async function api(path, body, method = body === undefined ? "GET" : "POST") {
+  const r = await fetch("/api/v1" + path, {
+    method,
+    headers: body === undefined ? auth : { ...auth, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const v = await r.json();
+  if (!r.ok) throw Object.assign(new Error(v.error || r.statusText), { status: r.status });
+  return v;
+}
+
+const names = new Map();
+export function setNames(projects) { for (const p of projects) names.set(p.path, p); }
+export const folder = (path) => (path || "").split("/").filter(Boolean).pop() || path || "unknown folder";
+/** What the user calls a project: their own name for it, or "Project N". */
+export const name = (path) => names.get(path)?.name || folder(path);
+export const renamed = (path) => !!names.get(path)?.renamed;
+export const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export function ago(ts) {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86400)} d`;
+}
+/** "just now" or "5 min ago" */
+export const since = (ts) => { const t = ago(ts); return t === "just now" ? t : t + " ago"; };
+export const duration = (ms) => (ms == null ? "" : ms < 1000 ? `${ms} ms` : ms < 90_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60_000)} min`);
+export const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** The first sentence, short enough for a card. The full text is always one click away. */
+export function brief(text, max = 90) {
+  const t = (text || "").trim().split(/\n|(?<=[.!?])\s/)[0];
+  return t.length > max ? t.slice(0, max).replace(/\s+\S*$/, "") + "…" : t;
+}
+
+/** Every state a session can be in. Colour never carries the meaning alone: each has an icon and a label. */
+export const STATUS = {
+  approval: { label: "Needs approval", icon: "shield", tone: "ask", hint: "The agent wants to do something and is waiting for your yes or no in the terminal" },
+  question: { label: "Has a question", icon: "question", tone: "ask", hint: "The agent asked you something and is waiting for an answer in the terminal" },
+  failure: { label: "Stopped on an error", icon: "alert", tone: "bad", hint: "The turn ended because of an error, such as a rate limit" },
+  finished: { label: "Ready to review", icon: "check", tone: "done", hint: "The agent finished its turn and you have not looked at the result yet" },
+  working: { label: "Working", icon: "spark", tone: "busy", hint: "The agent is busy and needs nothing from you" },
+  interrupted: { label: "Paused by you", icon: "pause", tone: "calm", hint: "You stopped the agent. It waits for your next prompt" },
+  quiet: { label: "Idle", icon: "moon", tone: "calm", hint: "Nothing is running and nothing is waiting" },
+  ended: { label: "Closed", icon: "x", tone: "calm", hint: "This session was closed" },
+};
+export const statusOf = (kind, level) => (kind === "approval" && level === "critical" ? { label: "Critical approval", icon: "shield", tone: "critical", hint: "The agent wants to do something that is hard to undo. Check it before you answer in the terminal" } : STATUS[kind] || STATUS.quiet);
+
+/** Groups of categories, in a fixed order so the colours always mean the same thing. */
+export const DID = [
+  { key: "read", label: "Read", icon: "eye", cats: ["read"] },
+  { key: "changed", label: "Changed", icon: "pencil", cats: ["edit", "memory"] },
+  { key: "ran", label: "Ran", icon: "terminal", cats: ["execute"] },
+  { key: "remote", label: "Git and web", icon: "globe", cats: ["vcs", "network"] },
+  { key: "other", label: "Other", icon: "dot", cats: ["delegate", "other", "user"] },
+];
+
+const base = (p) => (p || "").split("/").pop();
+/** One event in a few words: an icon, a verb and the thing it acted on. */
+export function describe(e) {
+  const d = e.detail || {};
+  const cmd = (d.command || "").split("\n")[0];
+  const tool = d.tool || "";
+  const what = () => {
+    if (d.command != null) return ["Ran", cmd, "terminal", true];
+    if (tool === "Agent" || tool === "Task") return ["Started a subagent", d.description || "", "agents"];
+    if (e.category === "edit" || e.category === "memory") return [tool === "Write" ? "Wrote" : "Edited", base(d.path), "pencil"];
+    if (e.category === "read") return [{ Grep: "Searched", Glob: "Looked for files" }[tool] || "Read", base(d.path) || e.summary.replace(/^\S+\s?/, ""), "eye"];
+    if (e.category === "network") return [tool === "WebSearch" ? "Searched the web" : "Fetched", e.summary.replace(/^\S+\s?/, ""), "globe"];
+    return [e.summary, "", "dot"];
+  };
+  switch (e.kind) {
+    case "prompt": return { icon: e.actor === "user" ? "user" : "spark", verb: e.actor === "user" ? "You" : "System", text: d.text || e.summary, mine: e.actor === "user" };
+    case "tool_start": case "tool_end": case "tool_error": { const [verb, text, icon, code] = what(); return { icon, verb, text, code }; }
+    case "approval_requested": { const [verb, text, , code] = what(); return { icon: "shield", verb: "Asked to " + ({ Ran: "run", Edited: "edit", Wrote: "write", Read: "read" }[verb] || "use " + (tool || "a tool")), text, code }; }
+    case "approval_resolved": return { icon: d.decision === "allowed" ? "check" : "x", verb: { allowed: "You allowed it", denied: "You denied it" }[d.decision] || "Closed without an answer", text: "", mine: e.actor === "user" };
+    case "question_asked": return { icon: "question", verb: "Asked you", text: e.summary };
+    case "question_answered": return { icon: "user", verb: d.decision ? "Not answered" : "You answered", text: d.decision ? "" : e.summary, mine: e.actor === "user" };
+    case "turn_end": return d.outcome === "failed" ? { icon: "alert", verb: "Stopped on an error", text: brief(e.summary, 140) } : { icon: "check", verb: "Finished", text: brief(d.message || e.summary, 140) };
+    case "interrupted": return { icon: "pause", verb: d.reason === "permission_denied" ? "You denied it and stopped the turn" : "Interrupted", text: "", mine: e.actor === "user" };
+    case "subagent_start": return { icon: "agents", verb: "Subagent started", text: d.agent_type };
+    case "subagent_stop": return { icon: "agents", verb: "Subagent finished", text: d.agent_type };
+    case "context_compacted": return { icon: "layers", verb: "Context compacted", text: d.trigger === "manual" ? "by you" : "automatically" };
+    case "instructions_loaded": return { icon: "book", verb: "Loaded", text: base(d.path) };
+    case "session_start": return { icon: "dot", verb: "Session started", text: "" };
+    case "session_end": return { icon: "x", verb: "Session closed", text: "" };
+    default: return { icon: "dot", verb: e.kind.replaceAll("_", " "), text: e.summary };
+  }
+}
+
+/** What an inbox item asks for, as a short headline. */
+export function headline(item) {
+  const e = item.event;
+  if (item.kind === "approval") return e.risk.rules[0]?.why || { "Asked to run": "Wants to run a command", "Asked to edit": "Wants to edit a file", "Asked to write": "Wants to write a file" }[describe(e).verb] || "Wants to use " + (e.detail.tool || "a tool");
+  if (item.kind === "question") return e.summary;
+  if (item.kind === "failure") return "Stopped on an error";
+  return brief(item.goal, 110) || "Finished its work";
+}
+
+export const sessionUrl = (id, view = "", query) => {
+  const q = new URLSearchParams(query || {}).toString();
+  return `#/s/${encodeURIComponent(id)}${view ? "/" + view : ""}${q ? "?" + q : ""}`;
+};
+export function route() {
+  const [path, query] = location.hash.replace(/^#/, "").split("?");
+  const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  return { parts, query: new URLSearchParams(query || ""), session: parts[0] === "s" ? parts[1] : null, view: parts[2] || "" };
+}
+export const go = (hash) => { location.hash = hash; };
+
+// ---------- folding ----------
+
+export const open = new Set(); // what the user has unfolded, kept across redraws
+
+/** A titled section that starts folded and remembers being opened. */
+export function fold(key, summary, body, startOpen = false) {
+  if (startOpen && !open.has("-" + key)) open.add(key);
+  const el = h("details", { className: "fold", open: open.has(key) }, h("summary", {}, icon("chevron", "turn"), h("span", {}, summary)), open.has(key) && body());
+  el.addEventListener("toggle", () => {
+    if (el.open === open.has(key)) return;
+    if (el.open) { open.add(key); open.delete("-" + key); el.append(...[body()].flat(Infinity).filter(Boolean)); }
+    else { open.delete(key); open.add("-" + key); while (el.childNodes.length > 1) el.lastChild.remove(); }
+  });
+  return el;
+}
+
+// ---------- tooltips ----------
+
+// Any element made with a `title` explains itself on hover or keyboard focus.
+const tip = h("div", { id: "tip", role: "tooltip", hidden: true });
+document.body.append(tip);
+let tipFor = null;
+let tipTimer;
+const mouse = { x: -1, y: -1 };
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipFor?.removeAttribute("aria-describedby");
+  tipFor = null;
+  tip.hidden = true;
+}
+function showTip(el) {
+  tip.textContent = el.dataset.tip;
+  tip.hidden = false;
+  el.setAttribute("aria-describedby", "tip");
+  const [a, b] = [el.getBoundingClientRect(), tip.getBoundingClientRect()];
+  const below = a.bottom + 8 + b.height < innerHeight - 8;
+  tip.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, a.left + a.width / 2 - b.width / 2)) + "px";
+  tip.style.top = Math.max(8, below ? a.bottom + 8 : a.top - b.height - 8) + "px";
+}
+function aim(el, wait) {
+  if (el === tipFor) return;
+  hideTip();
+  if (!el) return;
+  tipFor = el;
+  tipTimer = setTimeout(() => (el.isConnected ? showTip(el) : hideTip()), wait);
+}
+addEventListener("pointerover", (e) => { if (e.pointerType !== "touch") aim(e.target.closest?.("[data-tip]"), 350); });
+addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+addEventListener("focusin", (e) => { if (e.target.matches(":focus-visible")) aim(e.target.closest("[data-tip]"), 350); });
+for (const type of ["pointerdown", "focusout", "scroll", "wheel"]) addEventListener(type, hideTip, { capture: true, passive: true });
+/** After a redraw, moves the tooltip to the new copy of its element or hides it. */
+export function keepTip() {
+  if (!tipFor || tipFor.isConnected) return;
+  const el = document.elementFromPoint(mouse.x, mouse.y)?.closest("[data-tip]");
+  const same = el && !tip.hidden && el.dataset.tip === tip.textContent;
+  aim(el, same ? 0 : 350);
+}
