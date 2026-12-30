@@ -13,6 +13,7 @@ mod risk;
 mod shell;
 mod shim;
 mod store;
+mod trash;
 mod views;
 
 use anyhow::{Context, Result};

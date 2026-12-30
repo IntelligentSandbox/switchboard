@@ -1,12 +1,12 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
-import { DID, ago, api, brief, clock, count, describe, duration, focusButton, fold, folder, h, headline, icon, inside, keysOf, kindOf, known, label, name, open, path, placeUrl, renameButton, renameIn, renamed, sessionUrl, since, statusOf } from "./base.js";
+import { DID, ago, api, brief, clock, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
 import { drawLine } from "./line.js";
 
 const panel = document.getElementById("panel");
 const enc = encodeURIComponent;
 const raws = new Map(); // full events already fetched
 
-let context = {}; // { refresh, clear, toast }
+let context = {}; // what app.js offers, such as refresh and clear
 export const setup = (c) => { context = c; };
 
 // ---------- small parts ----------
@@ -18,7 +18,7 @@ function meter(risk) {
   return h("div", { className: "meter " + risk.level, title: "Set by fixed rules that read the command, not what a script does once it runs. Advice, not a guarantee." }, h("div", { className: "bars", role: "img", "aria-label": label }, LEVELS.map((_, i) => h("i", { className: i <= n ? "on" : "" }))), h("strong", {}, label),
     !risk.rules.length && h("span", { className: "dim" }, "no rule matched"));
 }
-const rules = (risk) => risk.rules.map((r) => h("p", { className: "small" }, r.why, h("span", { className: "dim" }, " · matched "), h("code", {}, r.matched), h("span", { className: "dim" }, ` · rule ${r.rule}`)));
+const rules = (risk) => risk.rules.map((r) => h("p", { className: "small" }, r.why, h("span", { className: "dim" }, " · matched "), h("code", {}, r.matched), h("span", { className: "dim" }, " · "), h("a", { href: `#/rules?rule=${enc(r.rule)}`, title: "See this rule, change its level or turn it off" }, `rule ${r.rule}`)));
 
 /** The agent's words, cut short until the user asks for all of them. */
 function said(key, text, caption) {
@@ -261,10 +261,17 @@ const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
 /** Where something is, from the outside in. */
 const crumbs = (keys, here) => [keys.filter(Boolean).map((k) => [h("a", { href: placeUrl(k), title: `Open this ${kindOf(k)}` }, name(k)), h("span", { className: "slash", "aria-hidden": "true" }, "›")]), h("span", {}, here)];
 const close = () => h("a", { className: "icon-btn", href: "#/", title: "Close (Esc)", "aria-label": "Close" }, icon("x"));
-function heading(key, text, custom, fallback) {
-  const el = h("h1", {}, text, " ", renameButton(key, () => renameIn(el, key, custom, fallback, context.redraw)));
+function heading(key, text, custom, fallback, tip) {
+  const el = h("h1", {}, h("span", { title: tip }, text), " ", renameButton(key, () => renameIn(el, key, custom, fallback, context.redraw)));
   return el;
 }
+
+const deleteButton = (key) => h("button", { className: "icon-btn", title: `Delete this ${kindOf(key)}. It can be restored from the Trash for 30 days`, "aria-label": `Delete this ${kindOf(key)}`, onclick: () => context.remove(key) }, icon("trash"));
+
+/** Saved on Enter or when the user clicks away. Shown when hovering over the name. */
+const describing = (key) => h("textarea", { id: "about", rows: 1, maxLength: 300, placeholder: "Add a description", "aria-label": `Description of this ${kindOf(key)}`, value: description(key),
+  onchange: async (e) => { await api("/descriptions", { key, text: e.target.value }).catch((err) => context.toast(err.message)); context.redraw(); },
+  onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); } } });
 
 let picking = null; // a new group being put together: { project, chosen, name }
 export const pick = (project) => { picking = { project, chosen: new Set(), name: "" }; };
@@ -291,11 +298,11 @@ function picker(list) {
 function renderPlace(key, refresh) {
   const same = shown === key;
   if (picking?.project !== key) picking = null;
-  if (refresh && same && panel.contains(document.activeElement) && document.activeElement.matches("input")) return;
+  if (refresh && same && panel.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
   const list = context.nodes().filter((n) => inside(key, n));
   const group = kindOf(key) === "group";
   const project = group && list.length ? keysOf(list[0]).project : null;
-  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
+  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
   const section = (g, rows) => h("section", { className: "members" }, g && h("h2", {}, h("a", { href: placeUrl(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
   const groups = group ? [] : [...Map.groupBy(list.filter((n) => n.group), (n) => keysOf(n).group)];
   const loose = group ? list : list.filter((n) => !n.group);
@@ -305,14 +312,17 @@ function renderPlace(key, refresh) {
   panel.hidden = false;
   panel.replaceChildren(
     h("header", { className: "plain" },
-      h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), h("span", { className: "grow" }), known(key) && focusButton(key, context.focus(), context.set), close()),
+      h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), h("span", { className: "grow" }), list.length > 0 && focusButton(key, context.focus(), context.set), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
       known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
-      folder(key) && h("p", { className: "dim small" }, h("code", {}, path(key)))),
+      known(key) && describing(key)),
     h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
       !group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group")),
       groups.map(([g, rows]) => section(g, rows)), loose.length > 0 && section(null, loose),
-      !list.length && known(key) && h("p", { className: "dim" }, "No recent sessions here. ", "Older ones appear with “Show older” on the map."),
-      group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { title: "Removes the group. Its sessions stay in the project", onclick: () => { location.hash = placeUrl(project); context.move(key, "apart"); } }, "Ungroup"))]));
+      !list.length && known(key) && h("p", { className: "dim" }, !size(key) ? "Nothing in it yet. Drag a session here, on the map or in the sidebar." : "No recent sessions here. Older ones appear with “Show older” on the map."),
+      group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { title: "Removes the group. Its sessions stay in the project", onclick: () => { location.hash = placeUrl(project); context.move(key, "apart"); } }, "Ungroup")),
+      folders(key).length > 0 && h("section", { className: "members" }, h("h2", {}, "Folders", h("span", { className: "dim small" }, "where its sessions were started")),
+        h("ul", { className: "folders" }, folders(key).map((f) => h("li", {}, icon("folder"), h("code", {}, f.path), h("span", { className: "dim small" }, count(f.sessions, "session")))))),
+    ]));
   if (picking && !picking.shown) panel.querySelector("#group-name")?.focus();
   if (picking) picking.shown = true;
   panel.querySelector(".scroll").scrollTop = top;
@@ -354,15 +364,14 @@ export async function render({ session: id, place, view, query }, refresh) {
     h("header", {},
       h("div", { className: "crumbs" }, crumbs([c.project && "project:" + c.project, c.group && "group:" + c.group], "Session"), (view || !c.needs.length) && h("span", { className: "chip " + st.tone }, icon(st.icon), st.label), h("span", { className: "grow" }),
         focusButton(key, context.focus(), context.set),
-        c.archived
-          ? h("a", { className: "icon-btn on", href: "#/archive/" + c.archived, title: "Saved in the Archive. Open the copy", "aria-label": "Open in the Archive" }, icon("archive"))
-          : h("button", { className: "icon-btn", title: "Save this session to the Archive", "aria-label": "Save to the Archive", onclick: () => context.archive(id) }, icon("archive")),
+        h("button", { className: "icon-btn" + (c.archived ? " on" : ""), "aria-pressed": String(!!c.archived), title: c.archived ? "Saved in the Archive. Click to take it out" : "Save this session to the Archive", "aria-label": "Save to the Archive", onclick: () => context.archive(id, !c.archived) }, icon("archive")),
+        !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
-      heading(key, c.name || start, c.name || "", start),
+      heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("p", { className: "quote" }, goal), c.latest_ask && [h("h4", {}, "Latest ask"), h("p", { className: "quote" }, c.latest_ask.text)]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
-    h("div", { className: "scroll" }, body));
+    h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
   trim();
   const s = panel.querySelector(".scroll");
   const drawn = s.querySelector(".track");

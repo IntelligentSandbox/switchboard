@@ -75,7 +75,7 @@ Three separate interfaces, so a tool can implement any subset:
 
 ### Event model
 
-Append-only. Everything in the UI is derived from it.
+Append-only, except that a session's events are erased 30 days after I delete it (see Trash). Everything in the UI is derived from it.
 
     Event { id, host_id, harness, session_id, agent_id?, parent_agent_id?, turn_id?,
             tool_call_id?, ts, kind, actor, category, summary, risk, detail,
@@ -108,17 +108,18 @@ Graphical first: a view shows shapes, states and counts, and text waits one clic
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
 4. **Current state.** What the agent is likely working from now (see Agent state).
-5. **Archive.** Saved sessions and notes (see Archive).
+5. **Archive** and **Trash**, each on its own page (see below).
 6. **Changes** (M3). Entity-level diff, with the line diff one click away.
 7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
 
 **Arranging.** Sessions sit in projects, optionally inside a group. There are only these two levels.
 
-- A session starts in the project of its folder, shown as "Project N" with the folder name beside it. Moving a session never changes the event log; its place is stored separately and applied on read.
+- A session starts in the project of its folder, shown as "Project N" with the folder name beside it, or a count if its sessions come from several folders. Folders belong to sessions: hovering over a session shows where it was started, and a project's panel lists every folder inside it. Moving a session never changes the event log; its place is stored separately and applied on read.
 - Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, a session or group into a project, or onto empty space for a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
 - Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
 - Projects are arranged automatically until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
-- Projects, groups and sessions can each be renamed and focused, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
+- Projects and groups can have a description, shown on hover.
+- Projects, groups and sessions can each be renamed, focused and deleted, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
 - New sessions always start in their folder's project, even if I moved the earlier ones.
 - Switches are counted between my projects, so two folders in one project are not a switch.
 
@@ -186,6 +187,12 @@ Also:
 
 Deterministic rules in a TOML file. No LLM scoring in v1. Every flag shows the rule that fired.
 
+I can change them on a Rules page: set a rule's level, turn it off, or add simple ones of my own (a command, or files). These changes are stored apart from the file and applied on top, so the built-in rules can still improve with updates.
+
+The changes belong to a named **ruleset**. One is in use at a time, for all sessions, and editing the rules edits that one. A new ruleset starts as a copy of the current one. Built-in rules can be deleted from a ruleset, one by one or all at once, and reloading brings them back as they were without touching my own. All of this can be undone.
+
+Agents never hold the rules; the daemon scores each action as it arrives. So a change applies to every running session's next action. Requests still waiting for me are scored again, and one that becomes critical notifies me. Everything else keeps the level it had, because events never change.
+
 | Level | Examples |
 |---|---|
 | Critical | recursive delete outside the worktree, force push, `curl \| sh`, reading credential files, production deploy or database commands |
@@ -217,8 +224,21 @@ A place to keep sessions and context, because harnesses delete old transcripts.
 - **What is saved:** my words, the agent's words, compaction summaries and one line per action. Not tool output or hidden reasoning. Secrets are redacted first.
 - The adapter reads the harness's transcript, because the event log misses anything said while the daemon was down.
 - One entry per session. Saving again updates it and keeps a title I changed.
-- Deleting an entry removes its contents, and automatic saving does not bring it back. The event log is separate and stays.
+- The archive button in a session's panel saves it or takes it out. Taking it out can be undone for 30 days, because it may be the only copy left.
+- Deleting an entry on the Archive page removes its contents for good. Automatic saving does not bring either back. The event log is separate and stays.
+- "Show on the map" goes to a saved session on the map and keeps it there until I delete it. It does not need the harness's own session, since the map is drawn from the event log.
+- If the session itself was deleted, the entry is only something to read: it cannot go on the map or be updated. While the session is in the Trash, it can be restored from there.
+- An entry says whether the harness still has the session, and if so offers the command to resume it.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
+
+## Trash
+
+Deleting a project, group or session hides its sessions. It never touches the harness's own session or a copy in the Archive.
+
+- A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
+- One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
+- After 30 days the events, raw payloads, names and notes are erased.
+- Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 
 ## Context handoff
 

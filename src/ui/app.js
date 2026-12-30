@@ -1,4 +1,4 @@
-import { ago, anyPlaced, api, auth, brief, count, focusButton, folder, go, h, headline, icon, inside, keepTip, keysOf, kindOf, label, name, path, placeUrl, renameButton, renameIn, renamed, route, sessionUrl, setNames, statusOf } from "./base.js";
+import { ago, anyPlaced, api, auth, brief, count, description, focusButton, folder, go, h, headline, icon, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setNames, size, statusOf } from "./base.js";
 import * as canvas from "./canvas.js";
 import { dragRows, setSpots } from "./drag.js";
 import * as pages from "./pages.js";
@@ -7,6 +7,7 @@ import * as panel from "./panel.js";
 const $ = (id) => document.getElementById(id);
 let box = null; // the inbox
 let nodes = [];
+let projects = []; // the ones to show, in order: those with a session, and those the user made
 let current = null; // the session being looked at
 let queueOpen = false;
 let showAll = false;
@@ -19,11 +20,12 @@ let skipped = 0; // how far "next" has moved through the queue
 async function load() {
   [box, nodes] = await Promise.all([api("/inbox"), api("/overview" + (showAll ? "?all=true" : ""))]);
   setNames(box.names);
-  setSpots(nodes);
   // By project number, so a new session never moves the other projects around.
   const order = new Map(box.names.projects.map((p, i) => [p.key, i]));
   const at = (n) => order.get(keysOf(n).project) ?? 0;
   nodes.sort((a, b) => at(a) - at(b));
+  projects = [...order.keys()].filter((p) => kept(p) || nodes.some((n) => inside(p, n)));
+  setSpots(nodes, projects);
 }
 
 const onMap = (r) => !r.parts.length || !!r.session || !!r.place;
@@ -36,12 +38,13 @@ async function draw(refresh) {
     sidebar(r);
     if (!r.session && !r.place) $("panel").hidden = true; // before drawing, so the map gets its full width back
     const only = box.focus && box.focus_hides ? box.focus : ""; // the map shows nothing else
-    canvas.draw(only ? nodes.filter((n) => inside(only, n)) : nodes, { focus: box.focus, selected: r.session ? "session:" + r.session : r.place });
+    const some = only ? nodes.filter((n) => inside(only, n)) : nodes;
+    canvas.draw(some, only ? projects.filter((p) => some.some((n) => inside(p, n))) : projects, { focus: box.focus, selected: r.session ? "session:" + r.session : r.place });
     zoom(r);
     next(r);
     title();
     if (r.parts[0] in pages.PAGES) await pages.render(r.parts[0], box, refresh);
-    else if (nodes.length || r.session || r.place) $("page").hidden = true;
+    else if (projects.length || r.session || r.place) $("page").hidden = true;
     else blank("No agents right now", "Start Claude Code in any project and it appears here. If it does not, check that ", h("code", {}, "sb install"), " has been run.");
     await panel.render(r, refresh);
     if (only !== shownOnly) canvas.fit();
@@ -74,25 +77,73 @@ async function clear(item) {
   if (route().session) go("#/");
   else draw(true);
 }
-async function archive(session) {
+/** Saves a session to the Archive, or takes it out again. */
+async function archive(session, on) {
   try {
-    const { id } = await api("/archive", { session_id: session });
-    toast(["Saved. ", h("a", { href: "#/archive/" + id }, "Open the Archive")]);
+    if (on) {
+      const { id } = await api("/archive", { session_id: session });
+      toast(["Saved. ", h("a", { href: "#/archive/" + id }, "Open the Archive")]);
+    } else {
+      await api(`/sessions/${encodeURIComponent(session)}/unarchive`, {});
+      toast(["Taken out of the Archive. ", h("button", { className: "undo", onclick: () => archive(session, true) }, "Undo")]);
+    }
     draw(true);
   } catch (e) { toast(e.message); }
 }
 
+/** Goes somewhere and waits until old messages have been cleared, so that a new one stays. */
+const visit = (url) => new Promise((done) => {
+  if (location.hash === url) return done();
+  addEventListener("hashchange", done, { once: true });
+  go(url);
+});
+
+function ask(head, text, yes) {
+  return new Promise((done) => {
+    const d = h("dialog", { onclose: () => { d.remove(); done(d.returnValue === "yes"); } },
+      h("h2", {}, head), text.filter(Boolean).map((t) => h("p", {}, t)),
+      h("div", { className: "row-actions" }, h("button", { className: "danger", onclick: () => d.close("yes") }, yes), h("button", { onclick: () => d.close("no") }, "Keep it"), h("span", { className: "dim small" }, "You can turn this question off in Settings.")));
+    document.body.append(d);
+    d.showModal();
+  });
+}
+
+/** Moves something to the Trash, asking first unless the user turned that off. */
+async function remove(key) {
+  const kind = kindOf(key);
+  const list = nodes.filter((n) => inside(key, n));
+  const all = kind === "session" ? 1 : size(key);
+  const older = all - list.length;
+  const what = kind !== "session" ? name(key) : list.length ? label(list[0], 60) : "this session";
+  if (box.confirm_delete && !(await ask(`Delete “${what}”?`, [
+    kind === "session" ? "It moves to the Trash, where you can restore it for 30 days." : `It moves to the Trash${!all ? "" : ` with ${all === 1 ? "its session" : `its ${all} sessions`}${older > 0 && list.length ? `, including ${older} older` : ""}`}. You can restore it for 30 days.`,
+    list.some((n) => ["working", "approval", "question"].includes(n.status)) && `${all === 1 ? "The agent is" : "An agent here is"} still busy or waiting for you. Deleting does not stop it, and after this only its critical approvals will show up.`,
+    all > 0 && "Your agent's own copy of the session and anything in the Archive are not affected."], "Move to Trash"))) return;
+  try {
+    const { id } = await api("/trash", { key });
+    const r = route();
+    const open = r.session ? "session:" + r.session : r.place;
+    const shown = nodes.filter((n) => open && inside(open, n));
+    if (open === key || (shown.length && shown.every((n) => inside(key, n)))) await visit("#/");
+    await draw(true);
+    undoable("Moved to the Trash. ", `/trash/${id}/restore`, {});
+  } catch (e) { toast(e.message); }
+}
+async function restore(session) {
+  try {
+    await api(`/sessions/${encodeURIComponent(session)}/restore`, {});
+    await draw(true);
+    toast("Restored.");
+  } catch (e) { toast(e.message); }
+}
+
 /** Rearranges sessions, then offers to take it back. Returns where they are now, or null. */
-async function rearrange(path, body, { say = (into) => `Moved to ${into}. `, visit, at } = {}) {
+async function rearrange(path, body, { say = (into) => `Moved to ${into}. `, open, at } = {}) {
   try {
     const { into, undo } = await api(path, body);
     // Once projects have been placed by hand, a new one goes where it was dropped.
     if (at && body.to === "new" && anyPlaced()) await api("/positions", { at: [[Number(into.split(":")[1]), at.x, at.y]] });
-    if (visit) {
-      const there = new Promise((done) => addEventListener("hashchange", done, { once: true })); // which clears old messages
-      go(placeUrl(into));
-      await there;
-    }
+    if (open) await visit(placeUrl(into));
     await draw(true);
     undoable(say(name(into)), "/moves/undo", undo);
     return into;
@@ -113,7 +164,7 @@ async function place(at, text, clear = false) {
     return true;
   } catch (e) { toast(e.message); return false; }
 }
-const gather = (project, sessions, name) => rearrange("/groups", { project, sessions, name }, { say: (into) => `Made ${into}. `, visit: true });
+const gather = (project, sessions, name) => rearrange("/groups", { project, sessions, name }, { say: (into) => `Made ${into}. `, open: true });
 
 // ---------- sidebar ----------
 
@@ -137,6 +188,7 @@ function treeRow(key, list, r, kids) {
   const one = kind === "session" ? list[0] : null;
   const text = one ? label(one) : name(key);
   const worst = list.map((n) => statusOf(n.status, n.level)).sort((x, y) => ORDER.indexOf(x.tone) - ORDER.indexOf(y.tone))[0];
+  const mark = worst ? { ...worst, hint: one ? worst.label : `Most urgent here: ${worst.label.toLowerCase()}` } : { tone: "calm", icon: "folder", hint: size(key) ? "Only older sessions" : "Empty. Drag a session here" };
   const away = box.focus && !list.some((n) => inside(box.focus, n));
   const shut = folded.has(key);
   const url = one ? sessionUrl(one.session_id) : placeUrl(key);
@@ -144,14 +196,39 @@ function treeRow(key, list, r, kids) {
   const visit = () => { zoomTo = one ? null : key; location.hash === url ? draw(true) : go(url); };
   const fold = () => { shut ? folded.delete(key) : folded.add(key); localStorage.setItem("folded", JSON.stringify([...folded])); sidebar(route()); };
   const row = h("div", { className: `side-row ${kind}${one?.group ? " deep" : ""}${away ? " dim" : ""}${box.focus === key ? " focused" : ""}`, "data-key": key },
-    !one && h("button", { className: "twist", "aria-expanded": String(!shut), title: shut ? "Show what is inside" : "Hide what is inside", "aria-label": `${shut ? "Open" : "Close"} ${text}`, onclick: fold }, icon("chevron")),
+    !one && h("button", { className: "twist", style: list.length ? null : { visibility: "hidden" }, "aria-expanded": String(!shut), title: shut ? "Show what is inside" : "Hide what is inside", "aria-label": `${shut ? "Open" : "Close"} ${text}`, onclick: fold }, icon("chevron")),
     h("button", { className: "side-item", onclick: visit, "aria-current": here ? "page" : null },
-      h("i", { className: "tile tiny " + worst.tone, title: one ? worst.label : `Most urgent here: ${worst.label.toLowerCase()}` }, icon(worst.icon)),
-      h("span", { className: "two", title: one ? text : path(key) }, h("span", {}, text), !one && folder(key) && h("small", { className: "dim" }, folder(key))), !one && h("span", { className: "dim n", title: count(list.length, "session") }, list.length)),
+      h("i", { className: "tile tiny " + mark.tone, title: mark.hint }, icon(mark.icon)),
+      h("span", { className: "two", title: one ? sessionTip(one, text) : description(key) }, h("span", {}, text), !one && folder(key) && h("small", { className: "dim" }, folder(key))), !one && h("span", { className: "dim n", title: count(list.length, "session") }, list.length)),
     h("div", { className: "side-tools" },
-      kind === "project" && h("button", { className: "icon-btn", title: "New group in this project", "aria-label": `New group in ${text}`, onclick: () => { panel.pick(key); visit(); } }, icon("plus")),
-      renameButton(key, () => renameIn(row, key, one ? one.name || "" : renamed(key) ? text : "", text, () => draw(true))), focusButton(key, box.focus, set)));
+      kind === "project" && list.length > 0 && h("button", { className: "icon-btn", title: "New group in this project", "aria-label": `New group in ${text}`, onclick: () => { panel.pick(key); visit(); } }, icon("plus")),
+      renameButton(key, () => renameIn(row, key, one ? one.name || "" : renamed(key) ? text : "", text, () => draw(true))), list.length > 0 && focusButton(key, box.focus, set)));
   return [row, !shut && kids];
+}
+
+/** A box for the name of a project that starts empty. Enter without a name makes "Project N". */
+function newProject() {
+  const list = $("side").querySelector(".projects");
+  let over = false;
+  const close = async (save) => {
+    if (over) return;
+    over = true;
+    const text = input.value.trim();
+    input.remove();
+    try {
+      if (save) {
+        const { key } = await api("/projects", { name: text });
+        zoomTo = key;
+        return go(placeUrl(key));
+      }
+    } catch (e) { toast(e.message); }
+    draw(true);
+  };
+  const input = h("input", { className: "rename", placeholder: "Name of the new project", maxLength: 60, "aria-label": "Name of the new project", onblur: () => close(!!input.value.trim()),
+    onkeydown: (e) => { if (e.key === "Enter") close(true); else if (e.key === "Escape") close(false); else return; e.stopPropagation(); } });
+  list.prepend(input);
+  list.scrollTop = 0;
+  input.focus();
 }
 
 /** Always visible while something is held back, whatever is focused. */
@@ -167,22 +244,22 @@ function sidebar(r) {
   const leaf = (n) => treeRow(keysOf(n).session, [n], r);
   const scroll = $("side").querySelector(".projects")?.scrollTop;
   const focused = [...$("side").querySelectorAll("a, button")].indexOf(document.activeElement);
-  const projects = Map.groupBy(nodes, (n) => keysOf(n).project);
   const groups = (list) => [...Map.groupBy(list.filter((n) => n.group), (n) => keysOf(n).group)].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
   const here = "#/" + (r.session || r.place ? "" : r.parts[0] || "");
   const item = (href, ico, label, hint, badge) => h("a", { className: "side-item", href, title: hint, "aria-current": href === here ? "page" : null }, icon(ico), h("span", {}, label), badge > 0 && h("b", { title: `${count(badge, "session")} waiting for you` }, badge));
   const left = Math.max(0, a.break_minutes - Math.floor((Date.now() - a.working_since) / 60_000));
   $("side").replaceChildren(...[
     h("div", { className: "brand" }, h("span", { className: "logo" }, icon("agents")), h("span", {}, "Switchboard")),
-    h("nav", {}, item("#/", "grid", "Agents", "The map of everything that is running", box.items.length), item("#/archive", "archive", "Archive", "Saved sessions and notes"), item("#/stats", "chart", "Is it helping?", "How often you switch projects, and how fast you get back into one")),
-    h("div", { className: "side-title" }, h("span", { title: "Drag a session or group onto a project to move it there, or a session onto a group to add it" }, "Projects")),
+    h("nav", {}, item("#/", "grid", "Agents", "The map of everything that is running", box.items.length), item("#/archive", "archive", "Archive", "Saved sessions and notes"), item("#/trash", "trash", "Trash", "What you deleted. It can be restored for 30 days"), item("#/stats", "chart", "Is it helping?", "How often you switch projects, and how fast you get back into one")),
+    h("div", { className: "side-title" }, h("span", { title: "Drag a session or group onto a project to move it there, or a session onto a group to add it" }, "Projects"), h("button", { className: "icon-btn", title: "New project. It can stay empty until you drag sessions into it", "aria-label": "New project", onclick: newProject }, icon("plus"))),
     box.focus && focusNote(),
-    h("div", { className: "projects" }, [...projects].map(([p, list]) => treeRow(p, list, r, [groups(list).map(([g, some]) => treeRow(g, some, r, some.map(leaf))), list.filter((n) => !n.group).map(leaf)])), !projects.size && h("p", { className: "dim small" }, "None yet")),
+    h("div", { className: "projects" }, projects.map((p) => [p, nodes.filter((n) => inside(p, n))]).map(([p, list]) => treeRow(p, list, r, [groups(list).map(([g, some]) => treeRow(g, some, r, some.map(leaf))), list.filter((n) => !n.group).map(leaf)])), !projects.length && h("p", { className: "dim small" }, "None yet")),
     h("div", { className: "grow" }),
     h("div", { className: "break", title: a.on_break ? "You finished an item, or the timer ran out. Opening a session starts the next stretch" : "Until then only critical approvals may interrupt. Change the length in Settings" },
       h("div", { className: "ring small", role: "img", "aria-label": a.on_break ? "On a break" : `${left} minutes to the next break`, style: { "--p": `${a.on_break ? 100 : 100 - (left / a.break_minutes) * 100}%` } }, a.on_break ? icon("check") : h("strong", {}, left)),
       h("div", {}, h("strong", {}, a.on_break ? "Good time to switch" : "Heads down"), h("div", { className: "dim small" }, a.on_break ? "Open anything to start again" : `${count(left, "minute")} to a break`))),
-    item("#/settings", "gear", "Settings", "Notifications, breaks, focus and saving sessions"),
+    item("#/rules", "shield", "Rules", "What counts as risky, and how much"),
+    item("#/settings", "gear", "Settings", "Notifications, breaks, focus, saving and deleting sessions"),
   ].flat(Infinity).filter(Boolean));
   if (scroll) $("side").querySelector(".projects").scrollTop = scroll;
   if (focused >= 0) $("side").querySelectorAll("a, button")[focused]?.focus({ preventScroll: true });
@@ -228,7 +305,7 @@ function title() {
 }
 
 function zoom(r) {
-  $("zoom").hidden = !onMap(r) || !nodes.length;
+  $("zoom").hidden = !onMap(r) || !projects.length;
   const button = (ico, label, onclick) => h("button", { className: "icon-btn", title: label, "aria-label": label, onclick }, icon(ico));
   const editing = canvas.isEditing();
   $("zoom").replaceChildren(...[
@@ -264,10 +341,10 @@ function toast(text, sticky) {
 }
 
 // A wider panel can cover the open session's card, so bring it back into view.
-panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, move, gather, set, nodes: () => nodes, focus: () => box.focus, redraw: () => draw(true) });
-canvas.setup({ move, place });
+panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, move, gather, set, toast, nodes: () => nodes, focus: () => box.focus, redraw: () => draw(true) });
+canvas.setup({ move, place, remove });
 dragRows($("side"), { drop: (key, to, e) => move(key, to, canvas.spotAt(e)), text: (key) => { const n = nodes.find((n) => keysOf(n).session === key); return n ? label(n, 40) : name(key); } });
-pages.setup({ refresh: () => pages.render(route().parts[0], box, true), set, setNotify, allowed, toast });
+pages.setup({ refresh: () => pages.render(route().parts[0], box, true), set, setNotify, allowed, toast, visit, redraw: () => draw(true) });
 
 function notify(head, body, tag, hash) {
   if (!allowed()) return;
@@ -309,7 +386,7 @@ async function listen() {
 // ---------- keyboard ----------
 
 addEventListener("keydown", (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || !box) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open]")) return;
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
   const r = route();
   const top = box.items[skipped % (box.items.length || 1)];
@@ -320,7 +397,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "n" && !r.parts.length && box.items.length > 1) { skipped++; next(r); }
   else if (e.key === "d" && mine && onMap(r) && !r.view) clear(mine);
   else if (e.key === "0" && onMap(r)) canvas.fit();
-  else if (e.key === "e" && onMap(r) && nodes.length) arrange(!canvas.isEditing());
+  else if (e.key === "e" && onMap(r) && projects.length) arrange(!canvas.isEditing());
   else if (e.key === "Escape" && canvas.isEditing()) arrange(false);
   else return;
   e.preventDefault();

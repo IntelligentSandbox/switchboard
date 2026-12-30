@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 4] = [V1, V2, V3, V4];
+const MIGRATIONS: [&str; 6] = [V1, V2, V3, V4, V5, V6];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -62,6 +62,35 @@ DELETE FROM settings WHERE key = 'current_project';
 
 /// Where the user put a project on the map. Empty means it is arranged automatically.
 const V4: &str = "ALTER TABLE projects ADD COLUMN x REAL; ALTER TABLE projects ADD COLUMN y REAL;";
+
+/// Descriptions, the trash, and what the archive needs to put a session back or say how to resume it.
+/// `shown_until` keeps a session on the map however old it is. `removed` is when an archive entry was taken out
+/// but can still come back. The index makes erasing raw payloads fast, since each one is checked against `events`.
+const V5: &str = "
+ALTER TABLE projects ADD COLUMN description TEXT;
+ALTER TABLE session_groups ADD COLUMN description TEXT;
+CREATE TABLE trash (id INTEGER PRIMARY KEY, key TEXT NOT NULL, ts INTEGER NOT NULL);
+ALTER TABLE sessions ADD COLUMN trash_id INTEGER REFERENCES trash(id);
+ALTER TABLE sessions ADD COLUMN shown_until INTEGER;
+ALTER TABLE archive ADD COLUMN harness TEXT;
+ALTER TABLE archive ADD COLUMN cwd TEXT;
+ALTER TABLE archive ADD COLUMN transcript TEXT;
+ALTER TABLE archive ADD COLUMN removed INTEGER;
+CREATE INDEX events_raw ON events(raw_ref);
+UPDATE archive SET
+  harness = (SELECT harness FROM events e WHERE e.session_id = archive.session_id LIMIT 1),
+  cwd = (SELECT cwd FROM events e WHERE e.session_id = archive.session_id AND cwd IS NOT NULL ORDER BY ts, id LIMIT 1),
+  transcript = (SELECT json_extract(r.body, '$.transcript_path') FROM events e JOIN raw r ON r.id = e.raw_ref
+                WHERE e.session_id = archive.session_id ORDER BY e.ts DESC, e.id DESC LIMIT 1);
+";
+
+/// `kept` marks a project the user made, which stays even when it is empty. In the trash, it says to mark it again.
+/// `rechecked` holds the risk of a waiting request after the rules changed, since events themselves never change.
+const V6: &str = "
+ALTER TABLE projects ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trash ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE rechecked (event_id INTEGER PRIMARY KEY, risk TEXT NOT NULL);
+";
 
 pub struct Store {
     pub db: Connection,
@@ -133,7 +162,7 @@ impl Store {
 
     /// Events matching a SQL condition, oldest first. `cond` is always a literal from this crate.
     pub fn events(&self, cond: &str, args: &[&dyn ToSql]) -> Result<Vec<Event>> {
-        let mut q = self.db.prepare_cached(&format!("SELECT * FROM events e WHERE {cond} ORDER BY ts, id"))?;
+        let mut q = self.db.prepare_cached(&format!("SELECT *, (SELECT risk FROM rechecked c WHERE c.event_id = e.id) AS rechecked FROM events e WHERE {cond} ORDER BY ts, id"))?;
         let rows = q.query_map(args, event_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -188,6 +217,7 @@ impl Store {
 
 fn event_row(r: &Row) -> rusqlite::Result<Event> {
     let text = |c: &str| r.get::<_, String>(c);
+    let rechecked: Option<Risk> = r.get::<_, Option<String>>("rechecked")?.and_then(|s| serde_json::from_str(&s).ok());
     Ok(Event {
         id: r.get("id")?,
         host_id: text("host_id")?,
@@ -202,9 +232,12 @@ fn event_row(r: &Row) -> rusqlite::Result<Event> {
         actor: Actor::parse(&text("actor")?).unwrap_or(Actor::System),
         category: Category::parse(&text("category")?).unwrap_or(Category::Other),
         summary: text("summary")?,
-        risk: Risk {
-            level: Level::parse(&text("risk_level")?).unwrap_or(Level::High),
-            rules: serde_json::from_str(&text("risk_rules")?).unwrap_or_default(),
+        risk: match rechecked {
+            Some(risk) => risk,
+            None => Risk {
+                level: Level::parse(&text("risk_level")?).unwrap_or(Level::High),
+                rules: serde_json::from_str(&text("risk_rules")?).unwrap_or_default(),
+            },
         },
         detail: serde_json::from_str(&text("detail")?).unwrap_or_default(),
         cwd: r.get("cwd")?,

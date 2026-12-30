@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
 pub struct Place {
@@ -46,6 +46,7 @@ pub struct Layout {
     groups: HashMap<i64, i64>,
     /// Sessions the user has moved.
     moved: HashMap<String, Place>,
+    trashed: HashSet<String>,
 }
 
 impl Layout {
@@ -56,7 +57,9 @@ impl Layout {
         let groups = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut q = store.db.prepare_cached("SELECT session_id, project, group_id FROM sessions WHERE project IS NOT NULL OR group_id IS NOT NULL")?;
         let moved = q.query_map([], |r| Ok((r.get(0)?, Place { project: r.get(1)?, group: r.get(2)? })))?.collect::<rusqlite::Result<_>>()?;
-        Ok(Layout { folders, groups, moved })
+        let mut q = store.db.prepare_cached("SELECT session_id FROM sessions WHERE trash_id IS NOT NULL")?;
+        let trashed = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Layout { folders, groups, moved, trashed })
     }
 
     /// `folder` is the project path the events were recorded with.
@@ -68,6 +71,10 @@ impl Layout {
         }
     }
 
+    pub fn trashed(&self, session: &str) -> bool {
+        self.trashed.contains(session)
+    }
+
     /// Where a session is now, going by the folder it was last seen in.
     pub fn of(&self, store: &Store, session: &str) -> Result<Place> {
         let mut q = store.db.prepare_cached("SELECT project FROM events WHERE session_id = ? ORDER BY ts DESC, id DESC LIMIT 1")?;
@@ -76,16 +83,65 @@ impl Layout {
     }
 }
 
+/// Every session with events, the deleted ones included.
+pub fn all_sessions(store: &Store) -> Result<Vec<String>> {
+    let mut q = store.db.prepare_cached("SELECT DISTINCT session_id FROM events")?;
+    Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The sessions in a project or group, or the session itself. Not those in the trash.
+pub fn members(store: &Store, key: &Key) -> Result<Vec<String>> {
+    let layout = Layout::load(store)?;
+    let mut out = vec![];
+    for s in all_sessions(store)? {
+        if !layout.trashed(&s) && key.holds(&s, layout.of(store, &s)?) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// How many sessions something has, and how many of them were started in each folder.
+type Inside = (usize, BTreeMap<String, usize>);
+
+fn started_in(store: &Store) -> Result<HashMap<String, Inside>> {
+    let layout = Layout::load(store)?;
+    let mut out: HashMap<String, Inside> = HashMap::new();
+    for s in all_sessions(store)?.iter().filter(|s| !layout.trashed(s)) {
+        let (at, dir) = (layout.of(store, s)?, crate::views::start_dir(store, s)?);
+        for key in [at.project.map(|p| format!("project:{p}")), at.group.map(|g| format!("group:{g}"))].into_iter().flatten() {
+            let (n, dirs) = out.entry(key).or_default();
+            *n += 1;
+            if let Some(d) = &dir {
+                *dirs.entry(d.clone()).or_default() += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Projects and groups with the user's names for them, or a number.
 pub fn names(store: &Store) -> Result<Value> {
-    let mut q = store.db.prepare_cached("SELECT id, path, COALESCE(name, 'Project ' || id), name IS NOT NULL, x, y FROM projects ORDER BY id")?;
+    let mut q = store.db.prepare_cached("SELECT id, COALESCE(name, 'Project ' || id), name IS NOT NULL, x, y, description, kept FROM projects ORDER BY id")?;
+    let inside = started_in(store)?;
+    let more = |key: String, description: Option<String>| {
+        let (sessions, dirs) = inside.get(&key).cloned().unwrap_or_default();
+        let folders: Vec<Value> = dirs.into_iter().map(|(path, n)| json!({"path": path, "sessions": n})).collect();
+        json!({"key": key, "description": description, "sessions": sessions, "folders": folders})
+    };
+    let with = |mut v: Value, rest: Value| {
+        v.as_object_mut().expect("an object").extend(rest.as_object().cloned().unwrap_or_default());
+        v
+    };
     let projects = q.query_map([], |r| {
-        let at = r.get::<_, Option<f64>>(4)?.zip(r.get::<_, Option<f64>>(5)?);
-        Ok(json!({"at": at, "key": format!("project:{}", r.get::<_, i64>(0)?), "path": r.get::<_, Option<String>>(1)?, "name": r.get::<_, String>(2)?, "renamed": r.get::<_, bool>(3)?}))
+        let at = r.get::<_, Option<f64>>(3)?.zip(r.get::<_, Option<f64>>(4)?);
+        let key = format!("project:{}", r.get::<_, i64>(0)?);
+        Ok(with(json!({"at": at, "kept": r.get::<_, bool>(6)?, "name": r.get::<_, String>(1)?, "renamed": r.get::<_, bool>(2)?}), more(key, r.get(5)?)))
     })?;
-    let mut q = store.db.prepare_cached("SELECT id, project, COALESCE(name, 'Group ' || id), name IS NOT NULL FROM session_groups ORDER BY id")?;
+    let mut q = store.db.prepare_cached("SELECT id, project, COALESCE(name, 'Group ' || id), name IS NOT NULL, description FROM session_groups ORDER BY id")?;
     let groups = q.query_map([], |r| {
-        Ok(json!({"key": format!("group:{}", r.get::<_, i64>(0)?), "project": r.get::<_, i64>(1)?, "name": r.get::<_, String>(2)?, "renamed": r.get::<_, bool>(3)?}))
+        let key = format!("group:{}", r.get::<_, i64>(0)?);
+        Ok(with(json!({"project": r.get::<_, i64>(1)?, "name": r.get::<_, String>(2)?, "renamed": r.get::<_, bool>(3)?}), more(key, r.get(4)?)))
     })?;
     Ok(json!({"projects": projects.collect::<rusqlite::Result<Vec<_>>>()?, "groups": groups.collect::<rusqlite::Result<Vec<_>>>()?}))
 }
@@ -106,7 +162,18 @@ pub fn rename(store: &Store, key: &Key, name: &str) -> Result<bool> {
     Ok(changed > 0)
 }
 
-fn known(store: &Store, session: &str) -> Result<bool> {
+/// A project's or group's description. Empty removes it. False if there is no such thing.
+pub fn describe(store: &Store, key: &Key, text: &str) -> Result<bool> {
+    let text: String = crate::redact::text(text.trim()).chars().take(300).collect();
+    let text = Some(text).filter(|t| !t.is_empty());
+    Ok(match key {
+        Key::Project(id) => store.exec("UPDATE projects SET description = ? WHERE id = ?", &[&text, id])?,
+        Key::Group(id) => store.exec("UPDATE session_groups SET description = ? WHERE id = ?", &[&text, id])?,
+        Key::Session(_) => 0,
+    } > 0)
+}
+
+pub fn known(store: &Store, session: &str) -> Result<bool> {
     Ok(store.db.prepare_cached("SELECT 1 FROM events WHERE session_id = ? LIMIT 1")?.exists([session])?)
 }
 
@@ -274,12 +341,23 @@ fn new_project(store: &Store) -> Result<i64> {
     Ok(store.db.last_insert_rowid())
 }
 
-/// Forgets empty groups and empty projects without a folder. This waits until something new is made,
+/// Makes a project that stays even while it is empty. Returns its key.
+pub fn make_project(store: &Store, name: &str) -> Result<String> {
+    store.atomic(|| {
+        let id = new_project(store)?;
+        store.exec("UPDATE projects SET kept = 1 WHERE id = ?", &[&id])?;
+        rename(store, &Key::Project(id), name)?;
+        Ok(format!("project:{id}"))
+    })
+}
+
+/// Forgets empty groups and empty projects without a folder, unless the user made them or they are in the trash. This waits until something new is made,
 /// so that undoing a move can still bring them back. `keep` is a project about to be used.
-fn tidy(store: &Store, keep: Option<i64>) -> Result<()> {
+pub fn tidy(store: &Store, keep: Option<i64>) -> Result<()> {
     store.exec("DELETE FROM session_groups WHERE id NOT IN (SELECT group_id FROM sessions WHERE group_id IS NOT NULL)", &[])?;
     store.exec(
-        "DELETE FROM projects WHERE path IS NULL AND id IS NOT ? AND id NOT IN (SELECT project FROM session_groups)
+        "DELETE FROM projects WHERE path IS NULL AND NOT kept AND id IS NOT ?
+         AND 'project:' || id NOT IN (SELECT key FROM trash) AND id NOT IN (SELECT project FROM session_groups)
          AND id NOT IN (SELECT project FROM sessions WHERE project IS NOT NULL)",
         &[&keep],
     )?;
@@ -287,17 +365,12 @@ fn tidy(store: &Store, keep: Option<i64>) -> Result<()> {
 }
 
 /// Focusing on something that has become empty would hide everything, so that ends the focus.
-fn settle_focus(store: &Store) -> Result<()> {
+pub fn settle_focus(store: &Store) -> Result<()> {
     let Some(key) = store.setting("focus")?.as_deref().and_then(Key::parse) else { return Ok(()) };
-    let layout = Layout::load(store)?;
-    let mut q = store.db.prepare_cached("SELECT DISTINCT session_id FROM events")?;
-    let sessions: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    for s in &sessions {
-        if key.holds(s, layout.of(store, s)?) {
-            return Ok(());
-        }
+    if members(store, &key)?.is_empty() {
+        store.set("focus", "")?;
     }
-    store.set("focus", "")
+    Ok(())
 }
 
 #[cfg(test)]
@@ -411,6 +484,34 @@ mod tests {
         let n = names(&s).unwrap();
         assert_eq!(n["groups"].as_array().unwrap().len(), 1);
         assert_eq!(n["projects"].as_array().unwrap().len(), 2, "the made project is gone, the folders stay");
+    }
+
+    #[test]
+    fn a_made_project_stays_while_empty() {
+        let s = three();
+        assert_eq!(make_project(&s, " Research ").unwrap(), "project:3");
+        go(&s, "session:a", "project:3");
+        go(&s, "session:a", "new");
+        tidy(&s, None).unwrap();
+        let p = names(&s).unwrap()["projects"][2].clone();
+        assert_eq!((&p["name"], &p["kept"], &p["sessions"]), (&json!("Research"), &json!(true), &json!(0)));
+        assert_eq!(names(&s).unwrap()["projects"][0]["kept"], false);
+    }
+
+    #[test]
+    fn folders_come_from_the_sessions_inside() {
+        let s = three();
+        let get = |s: &Store| names(s).unwrap()["projects"][0].clone();
+        assert_eq!((&get(&s)["sessions"], &get(&s)["folders"]), (&json!(2), &json!([{"path": "/one", "sessions": 2}])));
+        go(&s, "session:c", "project:1");
+        assert_eq!(get(&s)["folders"], json!([{"path": "/one", "sessions": 2}, {"path": "/two", "sessions": 1}]));
+        assert_eq!(names(&s).unwrap()["projects"][1]["folders"], json!([]));
+
+        assert!(describe(&s, &Key::Project(1), " Checkout and taxes ").unwrap());
+        assert_eq!(get(&s)["description"], "Checkout and taxes");
+        describe(&s, &Key::Project(1), " ").unwrap();
+        assert_eq!(get(&s)["description"], json!(null));
+        assert!(!describe(&s, &Key::Project(9), "x").unwrap() && !describe(&s, &Key::Session("a".into()), "x").unwrap());
     }
 
     #[test]

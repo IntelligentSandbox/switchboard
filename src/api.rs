@@ -1,13 +1,15 @@
 //! The daemon's HTTP API and the static UI files. Loopback only.
-use crate::daemon::{App, now};
+use crate::daemon::{App, now, rulesets};
+use crate::event::Level;
 use crate::layout::{self, Key};
-use crate::{adapter, archive, attention, views};
+use crate::risk::{Changes, Own, Rulesets, SetChange};
+use crate::{adapter, archive, attention, trash, views};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,12 +66,24 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/settings", post(settings))
         .route("/stats", get(async |State(a): Ctx, Query(s): Query<Stats>| found(Some(views::stats(&a.store(), now(), s.today)?))))
         .route("/names", post(rename))
+        .route("/projects", post(make_project))
+        .route("/rules", get(rules_get).post(rule_save))
+        .route("/rulesets", post(ruleset))
+        .route("/rules/{id}", delete(rule_delete))
+        .route("/rules/{id}/level", post(rule_level))
+        .route("/rules/try", post(rule_try))
+        .route("/descriptions", post(describe))
+        .route("/trash", get(async |State(a): Ctx| found(Some(trash::list(&a.store())?))).post(trash_put))
+        .route("/trash/{id}/restore", post(trash_restore))
+        .route("/sessions/{id}/restore", post(session_restore))
+        .route("/sessions/{id}/unarchive", post(unarchive))
+        .route("/archive/{id}/map", post(archive_map))
         .route("/groups", post(gather))
         .route("/moves", post(shift))
         .route("/positions", post(position))
         .route("/moves/undo", post(restore))
         .route("/archive", get(async |State(a): Ctx, Query(s): Query<Search>| found(Some(archive::list(&a.store(), &s.q)?))).post(archive_add))
-        .route("/archive/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(archive::get(&a.store(), id)?)).post(archive_rename).delete(archive_delete))
+        .route("/archive/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| archive_get(&a, id)).post(archive_rename).delete(archive_delete))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(app.clone(), needs_token));
     Router::new()
@@ -122,6 +136,7 @@ async fn inbox(State(a): Ctx) -> Reply {
     for flag in ["archive_all", "focus_hides"] {
         v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
     }
+    v["confirm_delete"] = json!(store.setting("confirm_delete")?.as_deref() != Some("0")); // on until turned off
     v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!(h.capabilities()))).collect::<serde_json::Map<_, _>>().into();
     Ok(Json(v))
 }
@@ -138,9 +153,9 @@ fn changed(a: &App, session: Option<&str>) -> Reply {
 async fn open(State(a): Ctx, Path(id): Path<String>) -> Reply {
     {
         let store = a.store();
-        let row = views::sessions(&store)?.into_iter().find(|s| s.session_id == id);
-        let Some(row) = row else { return Err(Fail(StatusCode::NOT_FOUND, "not found".into())) };
-        attention::opened(&store, &id, row.folder.as_deref(), now())?;
+        let last = store.events("id = (SELECT id FROM events WHERE session_id = ? ORDER BY ts DESC, id DESC LIMIT 1)", &[&id])?.pop();
+        let Some(last) = last else { return Err(Fail(StatusCode::NOT_FOUND, "not found".into())) };
+        attention::opened(&store, &id, last.project.as_deref(), now())?;
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -179,6 +194,8 @@ struct Settings {
     archive_all: Option<bool>,
     /// Take everything outside the focus off the map, instead of fading it.
     focus_hides: Option<bool>,
+    /// Ask before moving something to the trash.
+    confirm_delete: Option<bool>,
     /// "project:1", "group:2" or "session:abc", or "" for no focus.
     focus: Option<String>,
 }
@@ -193,6 +210,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("notify_breaks", s.notify_breaks.map(flag)),
         ("archive_all", s.archive_all.map(flag)),
         ("focus_hides", s.focus_hides.map(flag)),
+        ("confirm_delete", s.confirm_delete.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
         ("focus", s.focus),
@@ -241,6 +259,176 @@ fn key(s: &str) -> Result<Key, Fail> {
 async fn rename(State(a): Ctx, Json(n): Json<Name>) -> Reply {
     let ok = layout::rename(&a.store(), &key(&n.key)?, &n.name)?;
     changed_if(&a, ok)
+}
+
+#[derive(Deserialize)]
+struct Description {
+    key: String,
+    /// Empty removes it.
+    text: String,
+}
+
+async fn describe(State(a): Ctx, Json(d): Json<Description>) -> Reply {
+    let ok = layout::describe(&a.store(), &key(&d.key)?, &d.text)?;
+    changed_if(&a, ok)
+}
+
+#[derive(Deserialize)]
+struct Delete {
+    key: String,
+}
+
+async fn trash_put(State(a): Ctx, Json(d): Json<Delete>) -> Reply {
+    key(&d.key)?;
+    let id = trash::put(&a.store(), &d.key, now()).map_err(|e| Fail(StatusCode::CONFLICT, format!("Could not delete it: {e}.")))?;
+    let _ = changed(&a, None);
+    Ok(Json(json!({"id": id})))
+}
+
+async fn trash_restore(State(a): Ctx, Path(id): Path<i64>) -> Reply {
+    let ok = trash::restore(&a.store(), id, now())?;
+    changed_if(&a, ok)
+}
+
+/// Takes one session out of the trash, whatever it was deleted with.
+async fn session_restore(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let ok = {
+        let store = a.store();
+        let was = trash::take_out(&store, &id)?;
+        if was {
+            trash::show_until(&store, &id, now() + 86_400_000)?;
+        }
+        was
+    };
+    changed_if(&a, ok)
+}
+
+async fn unarchive(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let ok = archive::remove(&a.store(), &id, now())?;
+    changed_if(&a, ok)
+}
+
+async fn archive_map(State(a): Ctx, Path(id): Path<i64>) -> Reply {
+    let session = archive::show(&a.store(), id)?.ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot go on the map.".into()))?;
+    let _ = changed(&a, Some(&session));
+    Ok(Json(json!({"session_id": session})))
+}
+
+/// Says too whether the session itself was deleted.
+fn archive_get(a: &App, id: i64) -> Reply {
+    let store = a.store();
+    let mut v = archive::get(&store, id)?;
+    if let Some(v) = &mut v
+        && let Some(s) = v["session_id"].as_str().map(str::to_owned)
+    {
+        v["deleted"] = json!(archive::deleted(&store, &s)?);
+    }
+    found(v)
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    #[serde(default)]
+    name: String,
+}
+
+async fn make_project(State(a): Ctx, Json(p): Json<NewProject>) -> Reply {
+    let key = layout::make_project(&a.store(), &p.name)?;
+    let _ = changed(&a, None);
+    Ok(Json(json!({"key": key})))
+}
+
+async fn rules_get(State(a): Ctx) -> Reply {
+    let rules = a.ingest().rules.list();
+    let sets = rulesets(&a.store())?;
+    Ok(Json(json!({"rules": rules, "file": a.rules_file.exists(), "sets": sets.names(), "using": sets.name(), "touched": sets.changes().touches_file()})))
+}
+
+/// Applies a change to the rules, or says what is wrong with it. The reply can be sent back to undo it.
+fn change_rules(a: &App, change: impl FnOnce(&mut Rulesets) -> anyhow::Result<()>) -> Reply {
+    let before = a.change_rules(change).map_err(|e| Fail(StatusCode::BAD_REQUEST, format!("Could not change the rules: {e:#}.")))?;
+    Ok(Json(json!({"before": before})))
+}
+
+async fn ruleset(State(a): Ctx, Json(change): Json<SetChange>) -> Reply {
+    let file = a.ingest().rules.file_ids();
+    change_rules(&a, |sets| sets.apply(change, file))
+}
+
+/// Adds a rule of the user's, or replaces the one with its id.
+async fn rule_save(State(a): Ctx, Json(mut own): Json<Own>) -> Reply {
+    let short = |s: &str, n| s.trim().chars().take(n).collect::<String>();
+    own.why = short(&own.why, 120);
+    own.command = own.command.map(|c| short(&c, 300)).filter(|c| !c.is_empty());
+    own.file = own.file.map(|f| short(&f, 300)).filter(|f| !f.is_empty());
+    if own.why.is_empty() {
+        own.why = format!("You asked to be told about {}", own.command.as_ref().or(own.file.as_ref()).map_or("this", String::as_str));
+    }
+    let taken = a.ingest().rules.file_ids();
+    let home = a.home.clone();
+    change_rules(&a, |sets| {
+        let id = sets.free_id(&taken);
+        let c = sets.changes_mut();
+        let at = c.own.iter().position(|o| o.id == own.id);
+        if at.is_none() {
+            own.id = id;
+        }
+        if let Some(command) = &own.command {
+            // The same words must set it off, or the rule would silently do nothing.
+            let alone = Changes { own: vec![own.clone()], ..Default::default() };
+            let fires = crate::risk::Rules::build("[categories]", &alone, &home)?.try_command(command, &home);
+            if !fires.rules.iter().any(|f| f.rule == own.id) {
+                anyhow::bail!("this would never match; use one plain command, such as docker system prune");
+            }
+        }
+        c.levels.remove(&own.id);
+        match at {
+            Some(i) => c.own[i] = own,
+            None => c.own.push(own),
+        }
+        Ok(())
+    })
+}
+
+async fn rule_delete(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    change_rules(&a, |sets| {
+        sets.changes_mut().delete(&id);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct RuleLevel {
+    /// "off", a level, or "standard" for the rule's own.
+    level: String,
+}
+
+async fn rule_level(State(a): Ctx, Path(id): Path<String>, Json(l): Json<RuleLevel>) -> Reply {
+    let level = match l.level.as_str() {
+        "standard" => None,
+        "off" => Some(None),
+        l => Some(Some(Level::parse(l).ok_or_else(|| Fail(StatusCode::BAD_REQUEST, "unknown level".into()))?)),
+    };
+    if !a.ingest().rules.list().iter().any(|r| r["id"] == id.as_str()) {
+        return Err(Fail(StatusCode::NOT_FOUND, "not found".into()));
+    }
+    change_rules(&a, |sets| {
+        let levels = &mut sets.changes_mut().levels;
+        match level {
+            Some(l) => levels.insert(id, l),
+            None => levels.remove(&id),
+        };
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct Try {
+    command: String,
+}
+
+async fn rule_try(State(a): Ctx, Json(t): Json<Try>) -> Reply {
+    found(Some(a.ingest().rules.try_command(&t.command, &a.home)))
 }
 
 #[derive(Deserialize)]

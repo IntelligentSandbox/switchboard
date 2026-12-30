@@ -94,10 +94,11 @@ pub struct Inbox {
 
 pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
     let focus = store.setting("focus")?.filter(|f| !f.is_empty());
-    build_inbox(store, now, focus)
+    build_inbox(store, now, focus, false)
 }
 
-fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> {
+/// Deleted sessions count only with `deleted`, except for critical approvals.
+fn build_inbox(store: &Store, now: i64, focus: Option<String>, deleted: bool) -> Result<Inbox> {
     let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
     let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
@@ -123,11 +124,12 @@ fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> 
             match e.kind {
                 Kind::TurnEnd if e.detail_str("outcome") == Some("failed") => found.push(("failure", e)),
                 Kind::TurnEnd => found.push(("finished", e)),
-                Kind::Prompt if found.is_empty() && now - last_seen < QUIET_AFTER && !ended(store, &session)? => working += 1,
+                Kind::Prompt if found.is_empty() && now - last_seen < QUIET_AFTER && !ended(store, &session)? && !layout.trashed(&session) => working += 1,
                 _ => {}
             }
         }
-        found.retain(|(_, e)| !cleared.contains(&e.id));
+        let hidden = !deleted && layout.trashed(&session);
+        found.retain(|(kind, e)| !cleared.contains(&e.id) && (!hidden || (*kind == "approval" && e.risk.level == Level::Critical)));
         if found.is_empty() {
             continue;
         }
@@ -155,7 +157,7 @@ fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> 
     Ok(Inbox { items, held, working, to_review, review_limit, focus })
 }
 
-fn ended(store: &Store, session: &str) -> Result<bool> {
+pub fn ended(store: &Store, session: &str) -> Result<bool> {
     let last: Option<String> = store
         .db
         .query_row("SELECT kind FROM events WHERE session_id = ? AND kind IN ('session_start', 'session_end') ORDER BY ts DESC, id DESC LIMIT 1", [session], |r| r.get(0))
@@ -163,8 +165,14 @@ fn ended(store: &Store, session: &str) -> Result<bool> {
     Ok(last.as_deref() == Some("session_end"))
 }
 
+/// The folder a session was started in.
+pub fn start_dir(store: &Store, session: &str) -> Result<Option<String>> {
+    let mut q = store.db.prepare_cached("SELECT cwd FROM events WHERE session_id = ? AND cwd IS NOT NULL ORDER BY ts, id LIMIT 1")?;
+    Ok(q.query_row([session], |r| r.get(0)).optional()?)
+}
+
 /// The user's first prompt in the session.
-fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
+pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
     Ok(store.events("id = (SELECT id FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user' ORDER BY ts, id LIMIT 1)", &[&session])?.pop())
 }
 
@@ -190,6 +198,11 @@ pub struct SessionRow {
     pub harness: String,
     /// The path of its repository.
     pub folder: Option<String>,
+    /// The folder it was started in.
+    pub cwd: Option<String>,
+    /// The user wants it on the map until then, however old it is.
+    #[serde(skip)]
+    pub shown_until: i64,
     #[serde(flatten)]
     pub place: Place,
     pub name: Option<String>,
@@ -198,20 +211,25 @@ pub struct SessionRow {
     pub ended: bool,
 }
 
+/// The latest sessions, and any the user put on the map. Not those in the trash.
 pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
     let mut q = store.db.prepare_cached(
-        "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1)
-         FROM events e GROUP BY session_id ORDER BY MAX(ts) DESC LIMIT 200",
+        "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1),
+         (SELECT COALESCE(shown_until, 0) FROM sessions s WHERE s.session_id = e.session_id) AS shown
+         FROM events e WHERE session_id NOT IN (SELECT session_id FROM sessions WHERE trash_id IS NOT NULL)
+         GROUP BY session_id ORDER BY COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
     )?;
-    let rows: Vec<(String, String, i64, Option<String>)> =
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    type Found = (String, String, i64, Option<String>, Option<i64>);
+    let rows: Vec<Found> =
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
     let layout = Layout::load(store)?;
     rows.into_iter()
-        .map(|(session_id, harness, last_seen, folder)| {
+        .map(|(session_id, harness, last_seen, folder, shown)| {
             let goal = goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
             let ended = ended(store, &session_id)?;
             let (place, name) = (layout.place(&session_id, folder.as_deref()), user_state(store, &session_id)?.name);
-            Ok(SessionRow { goal, ended, session_id, harness, folder, place, name, last_seen })
+            let cwd = start_dir(store, &session_id)?;
+            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, last_seen })
         })
         .collect()
 }
@@ -223,6 +241,7 @@ pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
 pub struct Node {
     pub session_id: String,
     pub folder: Option<String>,
+    pub cwd: Option<String>,
     #[serde(flatten)]
     pub place: Place,
     pub name: Option<String>,
@@ -250,14 +269,14 @@ pub struct AgentNode {
 /// Sessions worth drawing: those that need the user or were active in the last day. `all` adds older ones.
 pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
-    for i in build_inbox(store, now, None)?.items {
+    for i in build_inbox(store, now, None, false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
     let mut out = vec![];
     for s in sessions(store)? {
         let need = needs.remove(&s.session_id);
-        if need.is_none() && !all && (s.ended || now - s.last_seen > DAY) {
+        if need.is_none() && !all && s.shown_until <= now && (s.ended || now - s.last_seen > DAY) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
@@ -266,7 +285,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, place: s.place, name: s.name, harness: s.harness, goal: s.goal });
+        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -383,6 +402,9 @@ pub struct Card {
     pub incomplete: bool,
     /// Its entry in the archive, if saved.
     pub archived: Option<i64>,
+    /// The folder it was started in.
+    pub cwd: Option<String>,
+    pub trashed: bool,
 }
 
 pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
@@ -418,16 +440,19 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         .collect();
 
     // A card shows its needs whatever the focus is.
-    let needs: Vec<InboxItem> = build_inbox(store, now, None)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let needs: Vec<InboxItem> = build_inbox(store, now, None, true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
     let status = match needs.first() {
         Some(n) => n.kind,
         None => phase(store, session, last.ts, now)?,
     };
     let counts = carried_out(new.iter().copied());
+    let layout = Layout::load(store)?;
     let text = |e: &Event| Line { text: e.detail_str("text").unwrap_or(&e.summary).to_owned(), events: vec![e.id] };
     Ok(Some(Card {
         session_id: session.to_owned(),
-        place: Layout::load(store)?.of(store, session)?,
+        place: layout.of(store, session)?,
+        trashed: layout.trashed(session),
+        cwd: start_dir(store, session)?,
         name,
         harness: last.harness.clone(),
         goal: prompts.first().map(|e| text(e)),

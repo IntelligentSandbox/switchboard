@@ -1,10 +1,11 @@
 //! Deterministic risk rules and the categories of shell commands.
 use crate::event::{Category, Fired, Level, Risk};
 use crate::shell::{self, Arg, Cmd};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
-use serde::Deserialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_RULES: &str = include_str!("../rules/default.toml");
@@ -17,7 +18,7 @@ struct File {
     categories: HashMap<Category, Vec<String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuleSrc {
     id: String,
@@ -37,8 +38,191 @@ struct RuleSrc {
     added: Option<String>,
 }
 
+/// What the user changed in the UI. It is kept apart from the rules it changes, so those can still be updated.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Changes {
+    /// Rule id -> its new level, or None if it is off.
+    #[serde(default)]
+    pub levels: BTreeMap<String, Option<Level>>,
+    /// Ids of rules from the file that the user deleted.
+    #[serde(default)]
+    pub removed: BTreeSet<String>,
+    #[serde(default)]
+    pub own: Vec<Own>,
+}
+
+impl Changes {
+    fn is_own(&self, id: &str) -> bool {
+        self.own.iter().any(|o| o.id == id)
+    }
+    /// Whether any rule from the file was deleted or has another level.
+    pub fn touches_file(&self) -> bool {
+        !self.removed.is_empty() || self.levels.keys().any(|id| !self.is_own(id))
+    }
+    pub fn delete(&mut self, id: &str) {
+        self.levels.remove(id);
+        if self.is_own(id) {
+            self.own.retain(|o| o.id != id);
+        } else {
+            self.removed.insert(id.to_owned());
+        }
+    }
+}
+
+/// Named sets of changes. One is in use, and changing the rules changes that one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rulesets {
+    using: usize,
+    sets: Vec<Ruleset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Ruleset {
+    name: String,
+    #[serde(flatten)]
+    changes: Changes,
+}
+
+/// What the user can do with rulesets. All but `Use` act on the one in use.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum SetChange {
+    /// Starts another as a copy of this one, and uses it.
+    Add { name: String },
+    Use { name: String },
+    Rename { name: String },
+    Delete,
+    /// Brings back the file's rules as they were. The user's own stay.
+    Reload,
+    /// Deletes every rule that came from the file.
+    Clear,
+    Undo { before: Rulesets },
+}
+
+impl Rulesets {
+    pub fn read(saved: Option<&str>) -> Result<Self> {
+        let one = |changes| Rulesets { using: 0, sets: vec![Ruleset { name: "Default".into(), changes }] };
+        let Some(s) = saved else { return Ok(one(Changes::default())) };
+        // Before there were rulesets, the changes were saved on their own.
+        Ok(serde_json::from_str(s).or_else(|_| serde_json::from_str(s).map(one))?)
+    }
+    pub fn name(&self) -> &str {
+        &self.sets[self.using].name
+    }
+    pub fn names(&self) -> Vec<&str> {
+        self.sets.iter().map(|s| s.name.as_str()).collect()
+    }
+    pub fn changes(&self) -> &Changes {
+        &self.sets[self.using].changes
+    }
+    pub fn changes_mut(&mut self) -> &mut Changes {
+        &mut self.sets[self.using].changes
+    }
+    /// An id for a new rule. It is new to every ruleset, so an old flag never points at another rule.
+    pub fn free_id(&self, taken: &[String]) -> String {
+        let used = |id: &String| taken.contains(id) || self.sets.iter().any(|s| s.changes.is_own(id));
+        (1..).map(|n| format!("own-{n}")).find(|id| !used(id)).unwrap_or_default()
+    }
+    fn free_name(&self, name: &str) -> Result<String> {
+        let name: String = name.trim().chars().take(60).collect();
+        if name.is_empty() {
+            bail!("the ruleset needs a name");
+        }
+        if self.sets.iter().any(|s| s.name == name) {
+            bail!("there is already a ruleset called {name}");
+        }
+        Ok(name)
+    }
+    /// `file` holds the ids of the rules that came from the file.
+    pub fn apply(&mut self, change: SetChange, file: Vec<String>) -> Result<()> {
+        match change {
+            SetChange::Add { name } => {
+                let name = self.free_name(&name)?;
+                self.sets.push(Ruleset { name, changes: self.changes().clone() });
+                self.using = self.sets.len() - 1;
+            }
+            SetChange::Use { name } => match self.sets.iter().position(|s| s.name == name) {
+                Some(i) => self.using = i,
+                None => bail!("there is no ruleset called {name}"),
+            },
+            SetChange::Rename { name } if name.trim() == self.name() => {}
+            SetChange::Rename { name } => self.sets[self.using].name = self.free_name(&name)?,
+            SetChange::Delete if self.sets.len() == 1 => bail!("this is the only ruleset"),
+            SetChange::Delete => {
+                self.sets.remove(self.using);
+                self.using = 0;
+            }
+            SetChange::Reload => {
+                let c = self.changes_mut();
+                c.removed.clear();
+                let own: Vec<&String> = c.own.iter().map(|o| &o.id).collect();
+                c.levels.retain(|id, _| own.contains(&id));
+            }
+            SetChange::Clear => file.iter().for_each(|id| self.changes_mut().delete(id)),
+            SetChange::Undo { before } if before.using >= before.sets.len() => bail!("nothing to go back to"),
+            SetChange::Undo { before } => *self = before,
+        }
+        Ok(())
+    }
+}
+
+/// A rule the user made in the UI: a command, or files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Own {
+    #[serde(default)]
+    pub id: String,
+    pub why: String,
+    pub level: Level,
+    /// Such as "docker system prune". Words must start the command, and any one flag is enough.
+    pub command: Option<String>,
+    /// Such as "*.sql" or "migrations/".
+    pub file: Option<String>,
+    /// For files: also when they are only read.
+    #[serde(default)]
+    pub reads: bool,
+}
+
+impl Own {
+    fn source(&self, home: &Path) -> Result<RuleSrc> {
+        let mut v = json!({"id": self.id, "level": self.level, "why": self.why});
+        match (&self.command, &self.file) {
+            (Some(c), None) => {
+                let (flags, words): (Vec<&str>, Vec<&str>) = c.split_whitespace().partition(|w| w.starts_with('-'));
+                let Some((program, args)) = words.split_first() else { bail!("no command was given") };
+                v["program"] = json!([program]);
+                if !args.is_empty() {
+                    v["args"] = json!(args);
+                }
+                if !flags.is_empty() {
+                    v["flags"] = json!(flags);
+                }
+            }
+            (None, Some(f)) if !f.trim().is_empty() => v[if self.reads { "any_path" } else { "write_path" }] = json!(pattern(f.trim(), home)),
+            _ => bail!("no command or file was given"),
+        }
+        Ok(serde_json::from_value(v)?)
+    }
+}
+
+/// "*.sql" as a regex over absolute paths. Like .gitignore, it matches at any depth unless it starts with "/" or "~/",
+/// and a trailing "/" means a folder and everything in it.
+fn pattern(glob: &str, home: &Path) -> String {
+    let glob = match glob.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", home.display()),
+        None => glob.trim_start_matches("./").to_owned(),
+    };
+    let (name, folder) = glob.strip_suffix('/').map_or((glob.as_str(), false), |g| (g, true));
+    let start = if name.starts_with('/') { "^" } else { "(^|/)" };
+    let body = regex::escape(name).replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]");
+    format!("{start}{body}{}$", if folder { "(/.*)?" } else { "" })
+}
+
 struct Rule {
     src: RuleSrc,
+    /// Its level before the user changed it.
+    standard: Level,
+    off: bool,
+    own: Option<Own>,
     arg_regex: Option<Regex>,
     any_path: Option<Regex>,
     write_path: Option<Regex>,
@@ -69,12 +253,28 @@ pub struct Action<'a> {
 }
 
 impl Rules {
+    #[cfg(test)]
     pub fn parse(toml: &str) -> Result<Self> {
+        Self::build(toml, &Changes::default(), Path::new("/"))
+    }
+
+    pub fn build(toml: &str, changes: &Changes, home: &Path) -> Result<Self> {
         let f: File = toml::from_str(toml)?;
         let re = |s: &Option<String>| s.as_deref().map(Regex::new).transpose();
-        let rules = f.rule.into_iter().map(|src| {
+        let mut all: Vec<(RuleSrc, Option<Own>)> = vec![];
+        for o in &changes.own {
+            all.push((o.source(home)?, Some(o.clone())));
+        }
+        all.extend(f.rule.into_iter().filter(|r| !changes.removed.contains(&r.id)).map(|r| (r, None)));
+        let rules = all.into_iter().map(|(mut src, own)| {
+            let standard = src.level;
+            let changed = changes.levels.get(&src.id).copied();
+            src.level = changed.flatten().unwrap_or(standard);
             let ctx = || format!("rule {}", src.id);
             Ok(Rule {
+                standard,
+                off: changed == Some(None),
+                own,
                 arg_regex: re(&src.arg_regex).with_context(ctx)?,
                 any_path: re(&src.any_path).with_context(ctx)?,
                 write_path: re(&src.write_path).with_context(ctx)?,
@@ -86,12 +286,36 @@ impl Rules {
         Ok(Rules { rules: rules.collect::<Result<_>>()?, categories })
     }
 
-    /// The user's file if there is one, otherwise the built-in rules.
-    pub fn load(path: &Path) -> Result<Self> {
+    /// The user's file if there is one, otherwise the built-in rules, with the changes made in the UI on top.
+    pub fn load(path: &Path, changes: &Changes, home: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(s) => Self::parse(&s).with_context(|| path.display().to_string()),
-            Err(_) => Self::parse(DEFAULT_RULES),
+            Ok(s) => Self::build(&s, changes, home).with_context(|| path.display().to_string()),
+            Err(_) => Self::build(DEFAULT_RULES, changes, home),
         }
+    }
+
+    /// Ids of the rules that came from the file and were not deleted.
+    pub fn file_ids(&self) -> Vec<String> {
+        self.rules.iter().filter(|r| r.own.is_none()).map(|r| r.src.id.clone()).collect()
+    }
+
+    /// Every rule as the UI shows it, the user's own first.
+    pub fn list(&self) -> Vec<Value> {
+        let row = |r: &Rule| {
+            let mut when = serde_json::to_value(&r.src).unwrap_or_default();
+            if let Some(o) = when.as_object_mut() {
+                o.retain(|k, v| !matches!(k.as_str(), "id" | "level" | "why") && !v.is_null() && *v != json!(false));
+            }
+            json!({"id": r.src.id, "why": r.src.why, "level": (!r.off).then_some(r.src.level), "standard": r.standard, "own": r.own, "when": when})
+        };
+        self.rules.iter().map(row).collect()
+    }
+
+    /// Scores a command as if an agent ran it in some project's folder.
+    pub fn try_command(&self, command: &str, home: &Path) -> Risk {
+        let here = Path::new("/project");
+        let action = Action { command: Some(command), ..Default::default() };
+        self.score(Category::Execute, &action, &Place { cwd: here, root: here, scratch: None, home }).1
     }
 
     /// Scores an action. `category` is the adapter's; shell commands get a more exact one here.
@@ -144,6 +368,7 @@ impl Rules {
     fn fire(&self, u: &Unit, category: Category, a: &Action, place: &Place) -> Vec<Fired> {
         self.rules
             .iter()
+            .filter(|r| !r.off)
             .filter_map(|r| {
                 r.matches(u, category, a, place).map(|matched| Fired { rule: r.src.id.clone(), level: r.src.level, why: r.src.why.clone(), matched })
             })
@@ -370,6 +595,77 @@ mod tests {
         ] {
             assert_eq!(sh(cmd), (cat, level, vec![]), "{cmd}");
         }
+    }
+
+    #[test]
+    fn changes_go_on_top() {
+        let home = Path::new("/home/me");
+        let own = |command: Option<&str>, file: Option<&str>, reads| Own { id: "own-1".into(), why: "Mine".into(), level: Level::Critical, command: command.map(Into::into), file: file.map(Into::into), reads };
+        let with = |c: Changes| Rules::build(DEFAULT_RULES, &c, home).unwrap();
+        let level = |r: &Rules, cmd: &str| (r.try_command(cmd, home).level, r.try_command(cmd, home).rules.first().map(|f| f.rule.clone()).unwrap_or_default());
+
+        let r = with(Changes { levels: [("root".into(), Some(Level::Critical)), ("force-push".into(), None), ("gone".into(), None)].into(), ..Default::default() });
+        assert_eq!(level(&r, "sudo ls"), (Level::Critical, "root".into()));
+        assert_eq!(level(&r, "git push --force"), (Level::Normal, "".into()));
+        let shown = |id: &str| r.list().into_iter().find(|x| x["id"] == id).unwrap();
+        assert_eq!((&shown("root")["level"], &shown("root")["standard"], &shown("force-push")["level"]), (&json!("critical"), &json!("high"), &json!(null)));
+        assert_eq!(shown("force-push")["when"], json!({"program": ["git"], "args": ["push"], "flags": ["-f", "--force", "--force-with-lease", "--mirror"]}));
+
+        for (rule, cmd, hit) in [
+            (own(Some("docker system prune"), None, false), "docker system prune -af", true),
+            (own(Some("docker system prune"), None, false), "docker system df", false),
+            (own(Some("docker system prune -a --all"), None, false), "cd x && docker system prune --all", true),
+            (own(Some("docker system prune -a"), None, false), "docker system prune", false),
+            (own(None, Some("*.sql"), false), "rm db/old.sql", true),
+            (own(None, Some("*.sql"), false), "cat db/old.sql", false),
+            (own(None, Some("*.sql"), true), "cat db/old.sql", true),
+            (own(None, Some("*.sql"), true), "cat old.sqlite", false),
+            (own(None, Some("migrations/"), false), "touch app/migrations/a/b.py", true),
+            (own(None, Some("migrations/"), false), "rm -r app/migrations", true),
+            (own(None, Some("migrations/"), false), "touch app/old-migrations/a", false),
+            (own(None, Some("/project/a?.txt"), false), "touch ab.txt", true),
+            (own(None, Some("/project/a.txt"), false), "touch x/project/a.txt", false),
+            (own(None, Some("~/notes/**/x.md"), true), "cat ~/notes/a/b/x.md", true),
+        ] {
+            let fired = with(Changes { own: vec![rule.clone()], ..Default::default() }).try_command(cmd, home).rules.iter().any(|f| f.rule == "own-1");
+            assert_eq!(fired, hit, "{rule:?} on {cmd}");
+        }
+        for bad in [own(None, None, false), own(Some(" "), None, false), own(Some("--force"), None, false), own(None, Some(" "), false)] {
+            assert!(Rules::build(DEFAULT_RULES, &Changes { own: vec![bad], ..Default::default() }, home).is_err());
+        }
+    }
+
+    #[test]
+    fn rulesets_are_independent() {
+        let mut sets = Rulesets::read(Some(r#"{"levels":{"root":"critical"},"own":[]}"#)).unwrap(); // from before rulesets
+        assert_eq!((sets.name(), sets.changes().levels.len()), ("Default", 1));
+        let build = |s: &Rulesets| Rules::build(DEFAULT_RULES, s.changes(), Path::new("/")).unwrap();
+        let named = |name: &str| name.to_owned();
+        let all = build(&sets).file_ids();
+
+        sets.apply(SetChange::Add { name: " Strict ".into() }, vec![]).unwrap();
+        let id = sets.free_id(&[]);
+        sets.changes_mut().own.push(Own { id, why: "Mine".into(), level: Level::High, command: Some("make".into()), file: None, reads: false });
+        sets.changes_mut().delete("root");
+        assert_eq!(build(&sets).file_ids().len(), all.len() - 1);
+        assert_eq!(build(&sets).try_command("sudo ls", Path::new("/")).level, Level::Quiet);
+        sets.apply(SetChange::Clear, build(&sets).file_ids()).unwrap();
+        assert_eq!((build(&sets).file_ids().len(), build(&sets).list().len()), (0, 1), "the user's own stay");
+        sets.apply(SetChange::Reload, vec![]).unwrap();
+        assert_eq!((build(&sets).file_ids(), sets.changes().touches_file(), sets.changes().own.len()), (all, false, 1));
+
+        let before = Rulesets::read(Some(&serde_json::to_string(&sets).unwrap())).unwrap();
+        assert_eq!(before, sets);
+        sets.apply(SetChange::Use { name: named("Default") }, vec![]).unwrap();
+        assert_eq!((sets.changes().own.len(), sets.changes().levels.len(), sets.free_id(&[])), (0, 1, "own-2".into()));
+        for bad in [SetChange::Add { name: named("Strict") }, SetChange::Add { name: named(" ") }, SetChange::Rename { name: named("Strict") }, SetChange::Use { name: named("x") }, SetChange::Undo { before: Rulesets { using: 0, sets: vec![] } }] {
+            assert!(sets.apply(bad, vec![]).is_err());
+        }
+        sets.apply(SetChange::Delete, vec![]).unwrap();
+        assert_eq!(sets.names(), ["Strict"]);
+        assert!(sets.apply(SetChange::Delete, vec![]).is_err(), "one always stays");
+        sets.apply(SetChange::Undo { before }, vec![]).unwrap();
+        assert_eq!((sets.names(), sets.name()), (vec!["Default", "Strict"], "Strict"));
     }
 
     #[test]

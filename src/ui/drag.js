@@ -2,8 +2,9 @@
 import { h, keysOf, kindOf, name } from "./base.js";
 
 const spots = new Map(); // anything -> the project and group it is in
-export function setSpots(nodes) {
+export function setSpots(nodes, projects) {
   spots.clear();
+  for (const project of projects) spots.set(project, { project, group: null });
   for (const { session, group, project } of nodes.map(keysOf)) {
     spots.set(session, { project, group });
     if (group) spots.set(group, { project, group });

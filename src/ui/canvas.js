@@ -1,9 +1,9 @@
 // The map: a frame per project, groups inside it, a card per session, and its subagents wired underneath.
 // Everything has a fixed place, so a card can change state without moving.
-import { ago, folder, go, h, icon, inside, keysOf, kindOf, label, name, path, placeUrl, position, sessionUrl, statusOf } from "./base.js";
+import { ago, description, folder, go, h, icon, inside, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
 import * as dnd from "./drag.js";
 
-const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18;
+const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18, EMPTY_H = 64;
 
 const root = document.getElementById("canvas");
 const world = h("div", { className: "world" });
@@ -96,6 +96,7 @@ function bestShelves(boxes, gap, score) {
 function block({ key, groups, loose }) {
   const parts = [...groups].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true })).map(([k, list]) => ({ key: k, ...columns(list, GROUP_PAD, GROUP_HEAD) }));
   if (loose.length) parts.push(columns(loose, 0, 0));
+  if (!parts.length) return { key, parts, w: PAD * 2 + W, h: HEAD + EMPTY_H + PAD };
   const { spots, w, h } = shelves(parts, bestShelves(parts, GAP, (s) => 1 / Math.max(s.w, s.h * 1.5)), GAP);
   return { key, parts: parts.map((p, i) => ({ ...p, x: PAD + spots[i].x, y: HEAD + spots[i].y })), w: PAD * 2 + w, h: HEAD + h + PAD };
 }
@@ -133,18 +134,18 @@ function around(boxes) {
   return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
 }
 
-export function draw(nodes, { focus, selected }) {
-  const projects = new Map();
+/** `shown` lists the projects in order, because an empty one has no sessions to tell of it. */
+export function draw(nodes, shown, { focus, selected }) {
+  const projects = new Map(shown.map((key) => [key, { key, groups: new Map(), loose: [] }]));
   for (const n of nodes) {
     const { project, group } = keysOf(n);
-    if (!projects.has(project)) projects.set(project, { key: project, groups: new Map(), loose: [] });
     const p = projects.get(project);
     (group ? p.groups.get(group) || p.groups.set(group, []).get(group) : p.loose).push(measure(n));
   }
   [frames, places, pieces] = [new Map(), new Map(), []];
   const blocks = [...projects.values()].map(block);
   // The arrangement changes only when sessions come, go or are moved, never because one changed state.
-  const members = innerWidth + "x" + innerHeight + nodes.map((n) => Object.values(keysOf(n))).join();
+  const members = innerWidth + "x" + innerHeight + shown.join() + nodes.map((n) => Object.values(keysOf(n))).join();
   if (members !== arranged.members) {
     const v = room();
     arranged = { members, limit: bestShelves(blocks, FRAME_GAP, (s) => Math.min(1, v.w / s.w, v.h / s.h)) };
@@ -158,7 +159,8 @@ export function draw(nodes, { focus, selected }) {
   for (const b of blocks) {
     const { x, y } = spots.get(b.key);
     const cards = b.parts.flatMap((p) => p.cards.map((c) => c.m.s));
-    add(frame(b.key, x, y, b, cards.every(held), selected), b.key);
+    add(frame(b.key, x, y, b, focus && focus !== b.key && cards.every(held), selected), b.key);
+    if (!b.parts.length) add(h("div", { className: "vacant", "data-key": b.key, style: { left: x + PAD + "px", top: y + HEAD + "px", width: W + "px", height: EMPTY_H + "px" } }, size(b.key) ? "Only older sessions" : "Drag sessions here"), b.key);
     for (const p of b.parts) {
       const [px, py] = [x + p.x, y + p.y];
       if (p.key) {
@@ -171,6 +173,7 @@ export function draw(nodes, { focus, selected }) {
         places.set(key, { x: nx, y: ny, w: W, h: m.height });
         if (m.lines.length) add(wires(m, nx, ny), key, p.key, b.key);
         add(card(m.s, nx, ny, dim && m.s.level !== "critical", selected === key), key, p.key, b.key);
+        add(bin(key, label(m.s), { left: nx + W - 38 + "px", top: ny + 8 + "px" }), key, p.key, b.key);
         m.subs.forEach((a, i) => add(sub(m.s, a, nx + SUB_IN + a.depth * 14, ny + m.at(i), dim), key, p.key, b.key));
         if (m.hidden) add(h("div", { className: "sub more", "data-key": key, style: { left: nx + SUB_IN + "px", top: ny + m.at(m.subs.length) + "px", width: W - SUB_IN + "px" } }, `${m.hidden} more subagents`), key, p.key, b.key);
       }
@@ -189,12 +192,17 @@ function frame(key, x, y, { w, h: height }, dim, selected) {
   const url = placeUrl(key);
   frames.set(key, { x, y, w, h: height });
   return h("div", { className: `frame ${kind}${dim ? " dim" : ""}${selected === key ? " selected" : ""}`, "data-key": key, onclick: () => go(url), style: { left: x + "px", top: y + "px", width: w + "px", height: height + "px" } },
-    h("a", { className: "frame-name", href: url, "data-node": key, title: `${kind === "group" ? "A group of sessions" : path(key) || "A project you made"}\nClick to rename it or focus on it` }, name(key), folder(key) && h("span", { className: "folder" }, folder(key))));
+    h("a", { className: "frame-name", href: url, "data-node": key, title: description(key) || `Click to rename this ${kind}, describe it or focus on it` }, name(key), folder(key) && h("span", { className: "folder" }, folder(key))),
+    bin(key, name(key)));
+}
+/** Appears while the pointer is on the thing it deletes. */
+function bin(key, text, style = {}) {
+  return h("button", { className: "icon-btn bin", "data-key": key, "data-node": "bin-" + key, title: `Delete this ${kindOf(key)}`, "aria-label": `Delete ${text}`, style, onclick: (e) => { e.stopPropagation(); context.remove(key); } }, icon("trash"));
 }
 
 function card(s, x, y, dim, selected) {
   const st = statusOf(s.status, s.level);
-  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, title: label(s) === s.goal.trim() ? "" : s.goal,
+  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, title: sessionTip(s, label(s)),
     "aria-label": `${st.label}: ${label(s)}, ${name("project:" + s.project)}`, style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
     h("div", { className: "node-title" }, label(s)),
     h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim" }, ago(s.since))));
@@ -299,7 +307,7 @@ root.addEventListener("dragstart", (e) => e.preventDefault());
 
 // ---------- arranging: drag a session or group onto something, or a project anywhere ----------
 
-let context = {}; // { move, place }
+let context = {}; // { move, place, remove }
 export const setup = (c) => { context = c; };
 let editing = false;
 let grip = null; // what is being dragged

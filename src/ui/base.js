@@ -52,6 +52,8 @@ const PATHS = {
   trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   list: "M9 6h11M9 12h11M9 18h11M4.5 6v.01M4.5 12v.01M4.5 18v.01",
   line: "M3 12h4M11 12h2M17 12h4M9 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4M15 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  folder: "M3 6h6l2 2h10v11H3z",
+  undo: "M9 6L4 11l5 5M4 11h10a6 6 0 0 1 6 6v1",
   move: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3",
   refresh: "M19 12a7 7 0 1 1-2-5M19 4v4h-4",
   filter: "M4 6h16M7 12h10M10 18h4",
@@ -101,10 +103,24 @@ export const anyPlaced = () => [...names.values()].some((x) => x.at);
 export const known = (key) => names.has(key);
 /** The user's name for a project or group, or "Project N". */
 export const name = (key) => names.get(key)?.name || "No project";
+/** A project the user made, which stays while it is empty. */
+export const kept = (key) => !!names.get(key)?.kept;
 export const renamed = (key) => !!names.get(key)?.renamed;
-/** The folder a project came from, if that says more than its name. */
-export const folder = (key) => { const f = (names.get(key)?.path || "").split("/").filter(Boolean).pop(); return f === name(key) ? "" : f || ""; };
-export const path = (key) => names.get(key)?.path || "";
+/** Every folder its sessions were started in, with how many: { path, sessions }. */
+export const folders = (key) => names.get(key)?.folders || [];
+/** A project's folders in a few characters: the name of the only one, if it says more than the project's name, or a count. */
+export const folder = (key) => {
+  if (kindOf(key) === "group") return "";
+  const all = folders(key);
+  if (all.length > 1) return `${all.length} folders`;
+  const f = (all[0]?.path || "").split("/").filter(Boolean).pop() || "";
+  return f === name(key) ? "" : f;
+};
+export const description = (key) => names.get(key)?.description || "";
+/** How many sessions it has, the older ones included. */
+export const size = (key) => names.get(key)?.sessions || 0;
+/** What to say about a session on hover: the full request if `shown` cuts it short, and where it was started. */
+export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.goal, n.cwd && `Started in ${n.cwd}`].filter(Boolean).join("\n\n");
 export const kindOf = (key) => key.split(":")[0];
 export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: "project:" + n.project });
 export const inside = (key, n) => Object.values(keysOf(n)).includes(key);
