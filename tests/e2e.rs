@@ -220,19 +220,45 @@ fn archives_by_hand_and_automatically() {
 }
 
 #[test]
-fn projects_can_be_renamed() {
+fn sessions_can_be_named_grouped_and_focused() {
     let home = TempDir::new().unwrap();
     let d = Daemon::start(home.path());
-    silent(&hook(home.path(), &payload("s", "UserPromptSubmit", json!({"prompt": "x"}))).0);
-    let v = d.until("/api/v1/inbox", |v| v["projects"][0].is_object());
-    assert_eq!(v["projects"][0]["name"], "Project 1");
-    let path = &v["projects"][0]["path"];
-    let name = |n: &str| d.send("POST", "/api/v1/projects", json!({"path": path, "name": n})).0;
-    assert_eq!(name(" Shop "), 200);
-    assert_eq!(d.get("/api/v1/inbox")["projects"][0]["name"], "Shop");
-    assert_eq!(name(""), 200);
-    assert_eq!(d.get("/api/v1/inbox")["projects"][0]["name"], "Project 1");
-    assert_eq!(d.send("POST", "/api/v1/projects", json!({"path": "/nowhere", "name": "x"})).0, 404);
+    for s in ["a", "b"] {
+        silent(&hook(home.path(), &payload(s, "UserPromptSubmit", json!({"prompt": "x"}))).0);
+    }
+    let node = |i: usize| d.get("/api/v1/overview")[i].clone();
+    d.until("/api/v1/overview", |v| v[1].is_object());
+    assert_eq!(d.get("/api/v1/inbox")["names"]["projects"][0]["name"], "Project 1");
+    let post = |path: &str, body: Value| d.send("POST", &format!("/api/v1/{path}"), body);
+
+    let (status, moved) = post("moves", json!({"key": "session:a", "to": "session:b"}));
+    assert_eq!((status, &moved["into"]), (200, &json!("group:1")));
+    assert_eq!((&node(0)["group"], &node(1)["group"]), (&json!(1), &json!(1)));
+    for (key, name) in [("project:1", " Shop "), ("group:1", "Checkout"), ("session:a", "Fix tax")] {
+        assert_eq!(post("names", json!({"key": key, "name": name})).0, 200);
+    }
+    let names = d.get("/api/v1/inbox")["names"].clone();
+    assert_eq!((&names["projects"][0]["name"], &names["groups"][0]["name"]), (&json!("Shop"), &json!("Checkout")));
+    assert!([node(0), node(1)].iter().any(|n| n["name"] == "Fix tax"));
+    assert_eq!(post("settings", json!({"focus": "group:1"})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], "group:1");
+
+    assert_eq!(post("moves/undo", moved["undo"].clone()).0, 200);
+    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(null)), "an empty group cannot stay focused");
+    let (status, made) = post("groups", json!({"project": "project:1", "sessions": ["a"], "name": "Taxes"}));
+    assert_eq!((status, &node(0)["group"].is_null()), (200, &node(1)["group"].is_number()));
+    assert_eq!(post("moves/undo", made["undo"].clone()).0, 200);
+    assert_eq!(post("groups", json!({"project": "project:1", "sessions": []})).0, 409);
+    assert_eq!(post("positions", json!({"at": [[1, 5, 6.5]]})), (200, json!({"before": []})));
+    assert_eq!(d.get("/api/v1/inbox")["names"]["projects"][0]["at"], json!([5.0, 6.5]));
+    assert_eq!(post("positions", json!({"clear": true, "at": []})).1["before"], json!([[1, 5.0, 6.5]]));
+    assert_eq!(d.get("/api/v1/inbox")["focus_hides"], false, "off until chosen");
+    assert_eq!(post("settings", json!({"focus_hides": true})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus_hides"], true);
+    assert_eq!(post("names", json!({"key": "project:9", "name": "x"})).0, 404);
+    assert_eq!(post("names", json!({"key": "nonsense", "name": "x"})).0, 400);
+    assert_eq!(post("settings", json!({"focus": "/a/path"})).0, 400);
+    assert_eq!(post("moves", json!({"key": "session:a", "to": "group:9"})).0, 409);
 }
 
 #[test]

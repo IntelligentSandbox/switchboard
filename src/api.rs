@@ -1,5 +1,6 @@
 //! The daemon's HTTP API and the static UI files. Loopback only.
 use crate::daemon::{App, now};
+use crate::layout::{self, Key};
 use crate::{adapter, archive, attention, views};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -57,13 +58,16 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
         .route("/sessions/{id}/timeline", get(timeline))
         .route("/sessions/{id}/open", post(open))
-        .route("/sessions/{id}/leave", post(leave))
         .route("/sessions/{id}/note", post(note))
         .route("/events/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(views::event(&a.store(), id)?)))
         .route("/events/{id}/clear", post(clear))
         .route("/settings", post(settings))
         .route("/stats", get(async |State(a): Ctx, Query(s): Query<Stats>| found(Some(views::stats(&a.store(), now(), s.today)?))))
-        .route("/projects", post(rename_project))
+        .route("/names", post(rename))
+        .route("/groups", post(gather))
+        .route("/moves", post(shift))
+        .route("/positions", post(position))
+        .route("/moves/undo", post(restore))
         .route("/archive", get(async |State(a): Ctx, Query(s): Query<Search>| found(Some(archive::list(&a.store(), &s.q)?))).post(archive_add))
         .route("/archive/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(archive::get(&a.store(), id)?)).post(archive_rename).delete(archive_delete))
         .route("/stream", get(stream))
@@ -75,6 +79,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/canvas.js", get(|| async { file(JS, ui!("canvas.js")) }))
         .route("/panel.js", get(|| async { file(JS, ui!("panel.js")) }))
         .route("/pages.js", get(|| async { file(JS, ui!("pages.js")) }))
+        .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
@@ -113,8 +118,10 @@ async fn inbox(State(a): Ctx) -> Reply {
     let (store, now) = (a.store(), now());
     let mut v = serde_json::to_value(views::inbox(&store, now)?)?;
     v["attention"] = serde_json::to_value(attention::load(&store, now)?)?;
-    v["projects"] = views::projects(&store)?.into();
-    v["archive_all"] = json!(store.setting("archive_all")?.as_deref() == Some("1"));
+    v["names"] = layout::names(&store)?;
+    for flag in ["archive_all", "focus_hides"] {
+        v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
+    }
     v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!(h.capabilities()))).collect::<serde_json::Map<_, _>>().into();
     Ok(Json(v))
 }
@@ -133,20 +140,8 @@ async fn open(State(a): Ctx, Path(id): Path<String>) -> Reply {
         let store = a.store();
         let row = views::sessions(&store)?.into_iter().find(|s| s.session_id == id);
         let Some(row) = row else { return Err(Fail(StatusCode::NOT_FOUND, "not found".into())) };
-        attention::opened(&store, &id, row.project.as_deref(), now())?;
+        attention::opened(&store, &id, row.folder.as_deref(), now())?;
     }
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-struct Leave {
-    at: Option<i64>,
-}
-
-/// Leaving a session is what moves "since you last looked", so the card is stable while it is being read.
-/// `at` is set when the page was closed earlier and only now gets to report it.
-async fn leave(State(a): Ctx, Path(id): Path<String>, Query(l): Query<Leave>) -> Reply {
-    a.store().set_session(&id, "last_looked", l.at.unwrap_or(i64::MAX).min(now()))?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -182,16 +177,22 @@ struct Settings {
     review_limit: Option<u16>,
     /// Save every conversation to the archive after each turn.
     archive_all: Option<bool>,
-    /// A project path, or "" for no focus.
+    /// Take everything outside the focus off the map, instead of fading it.
+    focus_hides: Option<bool>,
+    /// "project:1", "group:2" or "session:abc", or "" for no focus.
     focus: Option<String>,
 }
 
 async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
+    if s.focus.as_ref().is_some_and(|f| !f.is_empty() && Key::parse(f).is_none()) {
+        return Err(Fail(StatusCode::BAD_REQUEST, "unknown focus".into()));
+    }
     let flag = |b: bool| if b { "1".to_owned() } else { "0".to_owned() };
     let values = [
         ("notify_critical", s.notify_critical.map(flag)),
         ("notify_breaks", s.notify_breaks.map(flag)),
         ("archive_all", s.archive_all.map(flag)),
+        ("focus_hides", s.focus_hides.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
         ("focus", s.focus),
@@ -216,10 +217,16 @@ struct Search {
 }
 
 #[derive(Deserialize)]
-struct ProjectName {
-    path: String,
-    /// Empty goes back to "Project N".
+struct Name {
+    key: String,
+    /// Empty goes back to the default.
     name: String,
+}
+
+#[derive(Deserialize)]
+struct Move {
+    key: String,
+    to: String,
 }
 
 /// Tells open pages, or says there was nothing to change.
@@ -227,10 +234,52 @@ fn changed_if(a: &App, ok: bool) -> Reply {
     if ok { changed(a, None) } else { Err(Fail(StatusCode::NOT_FOUND, "not found".into())) }
 }
 
-async fn rename_project(State(a): Ctx, Json(p): Json<ProjectName>) -> Reply {
-    let name: String = p.name.trim().chars().take(60).collect();
-    let ok = a.store().exec("UPDATE projects SET name = ? WHERE path = ?", &[&Some(name).filter(|n| !n.is_empty()), &p.path])? > 0;
+fn key(s: &str) -> Result<Key, Fail> {
+    Key::parse(s).ok_or_else(|| Fail(StatusCode::BAD_REQUEST, format!("not a project, group or session: {s}")))
+}
+
+async fn rename(State(a): Ctx, Json(n): Json<Name>) -> Reply {
+    let ok = layout::rename(&a.store(), &key(&n.key)?, &n.name)?;
     changed_if(&a, ok)
+}
+
+#[derive(Deserialize)]
+struct NewGroup {
+    /// The key of the project it goes in.
+    project: String,
+    sessions: Vec<String>,
+    #[serde(default)]
+    name: String,
+}
+
+async fn gather(State(a): Ctx, Json(g): Json<NewGroup>) -> Reply {
+    let moved = layout::gather(&a.store(), &key(&g.project)?, &g.sessions, &g.name).map_err(|e| Fail(StatusCode::CONFLICT, format!("Could not make the group: {e}.")))?;
+    let _ = changed(&a, None);
+    found(Some(moved))
+}
+
+async fn shift(State(a): Ctx, Json(m): Json<Move>) -> Reply {
+    let moved = layout::shift(&a.store(), &key(&m.key)?, &m.to).map_err(|e| Fail(StatusCode::CONFLICT, format!("Could not move it: {e}.")))?;
+    let _ = changed(&a, None);
+    found(Some(moved))
+}
+
+#[derive(Deserialize)]
+struct Positions {
+    #[serde(default)]
+    clear: bool,
+    at: Vec<layout::Position>,
+}
+
+async fn position(State(a): Ctx, Json(p): Json<Positions>) -> Reply {
+    let before = layout::position(&a.store(), p.clear, &p.at)?;
+    let _ = changed(&a, None);
+    Ok(Json(json!({"before": before})))
+}
+
+async fn restore(State(a): Ctx, Json(u): Json<layout::Undo>) -> Reply {
+    layout::restore(&a.store(), &u).map_err(|_| Fail(StatusCode::CONFLICT, "Could not undo: the group or project is gone.".into()))?;
+    changed(&a, None)
 }
 
 /// Either a conversation, by session, or something the user wrote or pasted.

@@ -6,6 +6,7 @@ mod daemon;
 mod event;
 mod ingest;
 mod install;
+mod layout;
 mod paths;
 mod redact;
 mod risk;

@@ -31,9 +31,10 @@ function settings(box) {
       row("Breaks", "Tell me when a break starts and something is waiting.", toggle("notify-breaks", "Breaks", notify("notify_breaks"), () => context.setNotify("notify_breaks", !notify("notify_breaks"))))),
     h("section", { className: "rows" }, h("h2", {}, "Attention"),
       row("Minutes between breaks", "A break also starts when you finish the item you are on.", number("break-min", "Minutes between breaks", a.break_minutes, 1, 480, "break_minutes")),
-      row("Reviews before a reminder", "When more finished sessions than this are waiting, the queue suggests clearing some first. It never blocks.", number("review-max", "Reviews before a reminder", box.review_limit, 1, 100, "review_limit"))),
+      row("Reviews before a reminder", "When more finished sessions than this are waiting, the queue suggests clearing some first. It never blocks.", number("review-max", "Reviews before a reminder", box.review_limit, 1, 100, "review_limit")),
+      row("Hide what is not in focus", "While you focus on a project, group or session, take everything else off the map. When this is off, the rest stays but is faded. Critical approvals always appear above the map.", toggle("focus-hides", "Hide what is not in focus", box.focus_hides, () => context.set({ focus_hides: !box.focus_hides })))),
     h("section", { className: "rows" }, h("h2", {}, "Archive"),
-      row("Save all conversations", "From now on, keep a copy of every conversation in the Archive and update it after each turn. To save an earlier one, open its session and press the archive button.", toggle("archive-all", "Save all conversations", box.archive_all, () => context.set({ archive_all: !box.archive_all })))),
+      row("Save all sessions", "From now on, keep a copy of what is said in every session in the Archive and update it after each turn. To save an earlier one, open its session and press the archive button.", toggle("archive-all", "Save all sessions", box.archive_all, () => context.set({ archive_all: !box.archive_all })))),
     h("p", { className: "dim small" }, "Everything Switchboard records stays on this machine, in ", h("code", {}, "~/.switchboard"), ".")));
 }
 
@@ -93,7 +94,7 @@ async function archive(box, refresh) {
   const [list, entry] = await Promise.all([api("/archive?q=" + encodeURIComponent(query)), id ? api("/archive/" + id).catch(() => null) : null]);
   if (route().parts[0] !== "archive" || (Number(route().parts[1]) || 0) !== id) return;
   if (!refresh) [adding, editing, deleting] = [adding && !id, false, false];
-  const state = JSON.stringify([list, entry?.updated, entry?.title, id, adding, editing, deleting, whole, box.archive_all, box.projects]);
+  const state = JSON.stringify([list, entry?.updated, entry?.title, id, adding, editing, deleting, whole, box.archive_all, box.names]);
   if (refresh && state === drawn) return;
   const scroll = page.dataset.view === "archive" + id ? page.querySelector(".reader")?.scrollTop : 0;
   const shelf = page.querySelector(".entries")?.scrollTop;
@@ -105,8 +106,8 @@ async function archive(box, refresh) {
     h("div", { className: "shelf" },
       h("div", { className: "shelf-head" }, h("h1", {}, "Archive"), h("button", { onclick: () => { adding = true; id ? go("#/archive") : redraw(); }, title: "Paste or write something worth keeping, such as notes or context for another agent" }, icon("plus"), "Add")),
       h("input", { id: "archive-q", type: "search", placeholder: "Search titles and text", "aria-label": "Search the archive", value: query, oninput: search }),
-      h("div", { className: "entries" }, list.map((e) => h("a", { href: "#/archive/" + e.id, "aria-current": e.id === id ? "page" : null }, h("span", { className: "tile small calm", title: e.session_id ? "A conversation" : "Added by you" }, icon(e.session_id ? "agents" : "note")),
-        h("div", {}, h("strong", {}, e.title), h("div", { className: "dim small" }, [e.project && name(e.project), e.session_id && count(e.messages, "message"), since(e.updated)].filter(Boolean).join(" · "))))),
+      h("div", { className: "entries" }, list.map((e) => h("a", { href: "#/archive/" + e.id, "aria-current": e.id === id ? "page" : null }, h("span", { className: "tile small calm", title: e.session_id ? "A session" : "Added by you" }, icon(e.session_id ? "agents" : "note")),
+        h("div", {}, h("strong", {}, e.title), h("div", { className: "dim small" }, [e.project && name("project:" + e.project), e.session_id && count(e.messages, "message"), since(e.updated)].filter(Boolean).join(" · "))))),
         !list.length && query && h("p", { className: "dim" }, "Nothing matches."))),
     h("article", { className: "reader" }, adding ? form() : entry ? reader(entry) : id ? h("p", { className: "dim" }, "This entry is gone.") : intro(list.length || query, box.archive_all))));
   if (scroll) page.querySelector(".reader").scrollTop = scroll;
@@ -122,9 +123,9 @@ function search(e) {
 }
 
 const intro = (some, all) => h("div", { className: "empty" }, h("span", { className: "tile calm big" }, icon("archive")), h("h2", {}, some ? "Pick something to read" : "Nothing saved yet"),
-  !some && h("p", { className: "dim" }, "Agents delete old conversations. Copies here stay until you delete them."),
-  !some && h("ul", {}, h("li", {}, icon("archive"), h("span", {}, "Open a session and press the archive button to save its conversation.")), h("li", {}, icon("plus"), h("span", {}, "Press Add to keep notes or context of your own.")),
-    h("li", {}, icon("gear"), h("span", {}, all ? "Saving all conversations is on, so new ones appear after their next turn." : ["Or save every conversation automatically in ", h("a", { href: "#/settings" }, "Settings"), "."]))));
+  !some && h("p", { className: "dim" }, "Agents delete what was said in old sessions. Copies here stay until you delete them."),
+  !some && h("ul", {}, h("li", {}, icon("archive"), h("span", {}, "Open a session and press the archive button to save what was said.")), h("li", {}, icon("plus"), h("span", {}, "Press Add to keep notes or context of your own.")),
+    h("li", {}, icon("gear"), h("span", {}, all ? "Saving all sessions is on, so new ones appear after their next turn." : ["Or save every session automatically in ", h("a", { href: "#/settings" }, "Settings"), "."]))));
 
 function form() {
   const save = async (e) => {
@@ -139,7 +140,7 @@ function form() {
   };
   return h("form", { onsubmit: save }, h("h1", {}, "Add to the Archive"),
     h("label", {}, "Title", h("input", { id: "archive-title", maxLength: 120, placeholder: "Optional: the first line is used if empty", "data-focus": true })),
-    h("label", {}, "Text", h("textarea", { id: "archive-text", rows: 14, placeholder: "Notes, decisions, a conversation from somewhere else…" })),
+    h("label", {}, "Text", h("textarea", { id: "archive-text", rows: 14, placeholder: "Notes, decisions, something from another tool…" })),
     h("div", { className: "row-actions" }, h("button", { className: "primary", type: "submit" }, "Save"), h("button", { type: "button", onclick: () => { adding = false; redraw(); } }, "Cancel"), h("span", { className: "dim small" }, "Known secret formats are removed before saving.")));
 }
 
@@ -169,10 +170,10 @@ function reader(e) {
     h("a", { className: "back", href: "#/archive" }, "All saved items"),
     editing ? h("input", { id: "entry-title", className: "retitle", value: e.title, maxLength: 120, "aria-label": "Title", "data-focus": true, onblur: rename, onkeydown: (ev) => { if (ev.key === "Enter") ev.target.blur(); else if (ev.key === "Escape") { editing = false; redraw(); } } })
       : h("h1", {}, e.title, " ", h("button", { className: "icon-btn", title: "Rename", "aria-label": "Rename", onclick: () => { editing = true; redraw(); } }, icon("pencil"))),
-    h("p", { className: "dim small" }, [e.project && name(e.project), `saved ${since(e.saved)}`, e.updated !== e.saved && `updated ${since(e.updated)}`].filter(Boolean).join(" · "), e.session_id && [" · ", h("a", { href: `#/s/${encodeURIComponent(e.session_id)}` }, "Open the session")]),
+    h("p", { className: "dim small" }, [e.project && name("project:" + e.project), `saved ${since(e.saved)}`, e.updated !== e.saved && `updated ${since(e.updated)}`].filter(Boolean).join(" · "), e.session_id && [" · ", h("a", { href: `#/s/${encodeURIComponent(e.session_id)}` }, "Open the session")]),
     deleting ? h("div", { className: "confirm" }, h("span", {}, "Delete this copy? ", h("span", { className: "dim" }, e.session_id ? "The session's timeline is not affected." : "This cannot be undone.")), h("button", { className: "danger", onclick: act(async () => { await api(at, undefined, "DELETE"); deleting = false; drawn = ""; go("#/archive"); }) }, "Delete"), h("button", { onclick: () => { deleting = false; redraw(); } }, "Keep"))
       : h("div", { className: "row-actions" }, button("copy", "Copy", "Copy as Markdown, for example to paste into another agent", act(async () => { await navigator.clipboard.writeText(markdown(e)); context.toast("Copied as Markdown."); })), button("download", "Download", "Save as a Markdown file", download),
-          e.session_id && button("refresh", "Update", "Save the conversation again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("trash", "Delete", "Remove this copy from the Archive", () => { deleting = true; redraw(); })),
+          e.session_id && button("refresh", "Update", "Save the session again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("trash", "Delete", "Remove this copy from the Archive", () => { deleting = true; redraw(); })),
     h("div", { className: "talk" }, talk(e, rows)),
     rows.length < e.body.length && h("button", { onclick: () => { whole = e.id; redraw(); } }, `Show ${e.body.length - rows.length} more`),
   ];
@@ -188,7 +189,7 @@ function talk(e, rows) {
       while (rows[i + 1]?.role === "tool") i++;
       const run = rows.slice(from, i + 1);
       out.push(fold(`a${e.id}-${from}`, count(run.length, "action"), () => h("ul", { className: "lines" }, run.map((t) => h("li", { title: t.text.length > 90 ? t.text : "" }, h("code", {}, t.text))))));
-    } else if (m.role === "summary") out.push(fold(`a${e.id}-${i}`, "The conversation was compacted here. Read the summary", () => h("pre", {}, m.text)));
+    } else if (m.role === "summary") out.push(fold(`a${e.id}-${i}`, "The session was compacted here. Read the summary", () => h("pre", {}, m.text)));
     else out.push(h("div", { className: "msg " + m.role }, m.role !== "note" && rows[i - 1]?.role !== m.role && h("div", { className: "who" }, WHO[m.role]), h("p", { className: "quote" }, m.text)));
   }
   return out;

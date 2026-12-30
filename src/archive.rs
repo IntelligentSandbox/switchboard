@@ -1,5 +1,6 @@
 //! Saved conversations and notes. Each is a readable copy that outlives the harness's own transcript.
 use crate::adapter::Message;
+use crate::layout::Layout;
 use crate::redact;
 use crate::store::Store;
 use anyhow::Result;
@@ -14,7 +15,8 @@ pub struct Entry {
     pub id: i64,
     /// None for something the user added by hand.
     pub session_id: Option<String>,
-    pub project: Option<String>,
+    /// The project's number, if the session is still known.
+    pub project: Option<i64>,
     pub title: String,
     pub saved: i64,
     pub updated: i64,
@@ -25,8 +27,10 @@ pub struct Entry {
 const COLUMNS: &str = "id, session_id, project, title, saved, updated,
     (SELECT COUNT(*) FROM json_each(body) WHERE json_extract(value, '$.role') IN ('user', 'agent'))";
 
-fn entry(r: &Row) -> rusqlite::Result<Entry> {
-    Ok(Entry { id: r.get(0)?, session_id: r.get(1)?, project: r.get(2)?, title: r.get(3)?, saved: r.get(4)?, updated: r.get(5)?, messages: r.get(6)? })
+fn entry(r: &Row, layout: &Layout) -> rusqlite::Result<Entry> {
+    let (session_id, folder): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
+    let project = session_id.as_ref().and_then(|s| layout.place(s, folder.as_deref()).project);
+    Ok(Entry { id: r.get(0)?, session_id, project, title: r.get(3)?, saved: r.get(4)?, updated: r.get(5)?, messages: r.get(6)? })
 }
 
 /// The first line, or as much of it as fits: whole sentences if possible, otherwise whole words.
@@ -49,6 +53,7 @@ fn title(text: &str) -> String {
 pub fn save(store: &Store, session: &str, project: Option<&str>, messages: &[Message], auto: bool, now: i64) -> Result<Option<i64>> {
     let clean: Vec<Message> = messages.iter().map(|m| Message { text: redact::text(&m.text), ..m.clone() }).collect();
     let first = clean.iter().find(|m| m.role == "user").map(|m| title(&m.text)).unwrap_or_else(|| title(""));
+    let first = crate::views::user_state(store, session)?.name.unwrap_or(first);
     store.exec(
         "INSERT INTO archive (session_id, project, title, body, saved, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
          ON CONFLICT(session_id) DO UPDATE SET
@@ -78,14 +83,16 @@ pub fn list(store: &Store, q: &str) -> Result<Vec<Entry>> {
     let sql = format!(
         "SELECT {COLUMNS} FROM archive WHERE NOT deleted AND (instr(lower(title), ?1) OR instr(lower(body), ?2)) ORDER BY updated DESC, id DESC"
     );
+    let layout = Layout::load(store)?;
     let mut s = store.db.prepare_cached(&sql)?;
-    let rows = s.query_map(params![q.trim().to_lowercase(), &quoted[1..quoted.len() - 1]], entry)?;
+    let rows = s.query_map(params![q.trim().to_lowercase(), &quoted[1..quoted.len() - 1]], |r| entry(r, &layout))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn get(store: &Store, id: i64) -> Result<Option<Value>> {
     let sql = format!("SELECT {COLUMNS}, body FROM archive WHERE id = ? AND NOT deleted");
-    let row = store.db.query_row(&sql, [id], |r| Ok((entry(r)?, r.get::<_, String>(7)?))).optional()?;
+    let layout = Layout::load(store)?;
+    let row = store.db.query_row(&sql, [id], |r| Ok((entry(r, &layout)?, r.get::<_, String>(7)?))).optional()?;
     let Some((e, body)) = row else { return Ok(None) };
     let mut v = serde_json::to_value(e)?;
     v["body"] = serde_json::from_str(&body)?;

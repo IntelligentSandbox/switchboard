@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 2] = [V1, V2];
+const MIGRATIONS: [&str; 4] = [V1, V2, V3, V4];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -45,6 +45,23 @@ CREATE TABLE archive (
   saved INTEGER NOT NULL, updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
 );
 ";
+
+/// Projects no longer need a folder, and sessions can be named and grouped.
+const V3: &str = "
+CREATE TABLE projects3 (id INTEGER PRIMARY KEY, path TEXT UNIQUE, name TEXT);
+INSERT INTO projects3 SELECT id, path, name FROM projects;
+DROP TABLE projects;
+ALTER TABLE projects3 RENAME TO projects;
+CREATE TABLE session_groups (id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id), name TEXT);
+ALTER TABLE sessions ADD COLUMN name TEXT;
+ALTER TABLE sessions ADD COLUMN project INTEGER REFERENCES projects(id);
+ALTER TABLE sessions ADD COLUMN group_id INTEGER REFERENCES session_groups(id);
+UPDATE settings SET value = COALESCE((SELECT 'project:' || id FROM projects WHERE path = value), '') WHERE key = 'focus';
+DELETE FROM settings WHERE key = 'current_project';
+";
+
+/// Where the user put a project on the map. Empty means it is arranged automatically.
+const V4: &str = "ALTER TABLE projects ADD COLUMN x REAL; ALTER TABLE projects ADD COLUMN y REAL;";
 
 pub struct Store {
     pub db: Connection,
@@ -156,6 +173,14 @@ impl Store {
         Ok(())
     }
 
+    /// Runs `work` so that either all of its changes are kept or none are.
+    pub fn atomic<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?; // rolls back when dropped
+        let done = work()?;
+        tx.commit()?;
+        Ok(done)
+    }
+
     pub fn exec(&self, sql: &str, args: &[&dyn ToSql]) -> Result<usize> {
         Ok(self.db.prepare_cached(sql)?.execute(args)?)
     }
@@ -205,7 +230,9 @@ mod tests {
             ))
             .unwrap();
         }
+        db.execute_batch("INSERT INTO settings VALUES ('focus', '/a')").unwrap();
         let s = Store::init(db, "x".into()).unwrap();
+        assert_eq!(s.setting("focus").unwrap().as_deref(), Some("project:2"));
         let paths: Vec<String> = s.db.prepare("SELECT path FROM projects ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(paths, ["/z", "/a"]);
         assert_eq!(s.session("s").unwrap().len(), 3);

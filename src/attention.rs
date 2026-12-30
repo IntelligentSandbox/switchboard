@@ -39,7 +39,7 @@ pub fn load(store: &Store, now: i64) -> Result<Attention> {
     })
 }
 
-/// The user opened a session. Ends a break and makes this the current project.
+/// The user opened a session. Ends a break and makes its project the current one.
 pub fn opened(store: &Store, session: &str, project: Option<&str>, now: i64) -> Result<()> {
     if load(store, now)?.on_break {
         store.set("working_since", &now.to_string())?;
@@ -47,7 +47,6 @@ pub fn opened(store: &Store, session: &str, project: Option<&str>, now: i64) -> 
         store.set("break_announced", "0")?;
     }
     store.set("current_session", session)?;
-    store.set("current_project", project.unwrap_or_default())?;
     store.exec("INSERT INTO opens (session_id, project, ts) VALUES (?, ?, ?)", &[&session, &project, &now])?;
     Ok(())
 }

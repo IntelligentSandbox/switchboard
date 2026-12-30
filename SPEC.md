@@ -14,7 +14,7 @@ Running agents on different tasks makes me the bottleneck. Every switch costs me
 
 ## Status
 
-Updated 2026-12-29. Tested on macOS with Claude Code 2.1.358.
+Updated 2026-12-30. Tested on macOS with Claude Code 2.1.358.
 
 | Milestone | Status |
 |---|---|
@@ -31,7 +31,7 @@ M1 in detail:
 - [x] Shim overhead under 20 ms p95 (measured: 3.7 ms)
 - [ ] Both success tests hold after a week of real use
 
-Added during M1, beyond the original plan: project names, the Archive, the line view of the timeline, and a Makefile.
+Added during M1, beyond the original plan: names and groups for sessions, the Archive, the line view of the timeline, and a Makefile.
 
 Not built yet from the sections below: labels, and filters by function. Not tested: Linux, real task lists in the State view.
 
@@ -82,7 +82,7 @@ Append-only. Everything in the UI is derived from it.
             cwd?, project?, ref_id?, raw_ref }
 
     detail: JSON the views need, such as the command, path or question
-    project: the main repository, shared by its worktrees
+    project: the main repository, shared by its worktrees. Where I moved the session is stored separately
     ref_id: the event this one completes, such as the request an answer belongs to
 
     actor: user | agent | subagent | system
@@ -102,17 +102,25 @@ Include `host_id` from day one, even though v1 is single-machine.
 
 Graphical first: a view shows shapes, states and counts, and text waits one click away. Anything unfamiliar explains itself on hover.
 
-1. **Map (home).** A frame per project, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
+1. **Map (home).** A frame per project, groups inside it, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
 2. **Next up.** One item at a time above the map, with a count of the rest and the full list one click away. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
 3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
 4. **Current state.** What the agent is likely working from now (see Agent state).
-5. **Archive.** Saved conversations and notes (see Archive).
+5. **Archive.** Saved sessions and notes (see Archive).
 6. **Changes** (M3). Entity-level diff, with the line diff one click away.
 7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
 
-**Project names.** A project is identified by its path and shown as "Project N" until I rename it, with the folder name beside it.
+**Arranging.** Sessions sit in projects, optionally inside a group. There are only these two levels.
+
+- A session starts in the project of its folder, shown as "Project N" with the folder name beside it. Moving a session never changes the event log; its place is stored separately and applied on read.
+- Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, a session or group into a project, or onto empty space for a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
+- Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
+- Projects are arranged automatically until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
+- Projects, groups and sessions can each be renamed and focused, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
+- New sessions always start in their folder's project, even if I moved the earlier ones.
+- Switches are counted between my projects, so two folders in one project are not a switch.
 
 ### Re-entry card
 
@@ -120,7 +128,7 @@ Every session opens on this card, not on the timeline. It must fit without scrol
 
 - **Goal:** my original prompt for the task, in my words
 - **My note:** optional one-liner I left when switching away ("check the retry logic next")
-- **Since you last looked:** functions changed, decisions, failures
+- **Since you last reviewed:** functions changed, decisions, failures
 - **Needs from you:** the one question or decision, with its risk
 
 The card is the entry point, not the limit. Depth is always one step away:
@@ -128,10 +136,10 @@ The card is the entry point, not the limit. Depth is always one step away:
     card -> timeline -> single event (full command, output, diff) -> raw payload
 
 - Every line on the card links to the exact timeline events behind it, with surrounding context.
-- One key toggles card and timeline. The timeline opens at "since you last looked", with earlier history above it.
+- One key toggles card and timeline. The timeline opens at "since you last reviewed", with earlier history above it.
 - Going back returns to the same card and scroll position, so digging in never loses my place.
 
-"Last looked" is tracked per session. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
+"Last reviewed" is when I last marked the session reviewed. Opening it, or dismissing a request, does not count. The agent's last message is cut short on the card and opens in place. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
 
 ### Interruptions
 
@@ -142,7 +150,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 | Never notified, waits in the inbox | finished work, progress |
 
 - Notifications are off until I turn them on, separately for critical approvals and for breaks.
-- A break is when I finish the current item, or a timer I set (default 25 minutes). "Focus on this project" holds everything else except critical items.
+- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on a project, group or session holds everything else except critical items. The map fades what is held, or hides it if I choose that in Settings.
 - A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
 - Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
 
@@ -202,13 +210,13 @@ Unparseable shell is High, not Normal. The rules see the command, not what a scr
 
 ## Archive
 
-A place to keep conversations and context, because harnesses delete old transcripts.
+A place to keep sessions and context, because harnesses delete old transcripts.
 
-- **What I can add:** any session's conversation, with one button, or a note of my own (pasted text, decisions, context from elsewhere).
-- **Save all conversations** is a setting, off by default. When on, each conversation is saved from then on and updated after every turn.
+- **What I can add:** what was said in any session, with one button, or a note of my own (pasted text, decisions, context from elsewhere).
+- **Save all sessions** is a setting, off by default. When on, each session is saved from then on and updated after every turn.
 - **What is saved:** my words, the agent's words, compaction summaries and one line per action. Not tool output or hidden reasoning. Secrets are redacted first.
 - The adapter reads the harness's transcript, because the event log misses anything said while the daemon was down.
-- One entry per conversation. Saving again updates it and keeps a title I changed.
+- One entry per session. Saving again updates it and keeps a title I changed.
 - Deleting an entry removes its contents, and automatic saving does not bring it back. The event log is separate and stays.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
 
