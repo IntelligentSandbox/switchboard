@@ -184,6 +184,10 @@ impl Harness for Claude {
         }
     }
 
+    fn resume(&self, session: &str) -> String {
+        format!("claude --resume {session}")
+    }
+
     fn read_transcript(&self, text: &str) -> Transcript {
         let mut out = Transcript::default();
         // Blocks of one message are separate lines sharing `message.id`.

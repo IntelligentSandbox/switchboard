@@ -1,12 +1,12 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
-import { DID, ago, api, brief, clock, count, describe, duration, fold, h, headline, icon, name, open, sessionUrl, since, statusOf } from "./base.js";
+import { DID, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
 import { drawLine } from "./line.js";
 
 const panel = document.getElementById("panel");
 const enc = encodeURIComponent;
 const raws = new Map(); // full events already fetched
 
-let context = {}; // { refresh, clear, toast }
+let context = {}; // what app.js offers, such as refresh and clear
 export const setup = (c) => { context = c; };
 
 // ---------- small parts ----------
@@ -18,12 +18,25 @@ function meter(risk) {
   return h("div", { className: "meter " + risk.level, title: "Set by fixed rules that read the command, not what a script does once it runs. Advice, not a guarantee." }, h("div", { className: "bars", role: "img", "aria-label": label }, LEVELS.map((_, i) => h("i", { className: i <= n ? "on" : "" }))), h("strong", {}, label),
     !risk.rules.length && h("span", { className: "dim" }, "no rule matched"));
 }
-const rules = (risk) => risk.rules.map((r) => h("p", { className: "small" }, r.why, h("span", { className: "dim" }, " · matched "), h("code", {}, r.matched), h("span", { className: "dim" }, ` · rule ${r.rule}`)));
+const rules = (risk) => risk.rules.map((r) => h("p", { className: "small" }, r.why, h("span", { className: "dim" }, " · matched "), h("code", {}, r.matched), h("span", { className: "dim" }, " · "), h("a", { href: `#/rules?rule=${enc(r.rule)}`, title: "See this rule, change its level or turn it off" }, `rule ${r.rule}`)));
 
-function stated(intent) {
+/** The agent's words, cut short until the user asks for all of them. */
+function said(key, text, caption) {
+  const all = open.has(key);
+  const toggle = () => { all ? open.delete(key) : open.add(key); context.refresh(); };
+  return h("figure", { className: "say" }, h("blockquote", { className: all ? "" : "clamp" }, text), h("figcaption", {}, h("button", { className: "expand", "aria-expanded": String(all), onclick: toggle }, all ? "Show less" : "Show all"), caption));
+}
+/** Drops "Show all" where everything already fits. */
+function trim() {
+  for (const f of panel.querySelectorAll(".say")) {
+    const q = f.querySelector(".clamp");
+    if (q && q.scrollHeight <= q.clientHeight + 1) f.querySelector(".expand").remove();
+  }
+}
+function stated(intent, id) {
   if (!intent) return h("p", { className: "dim small" }, "No stated intent");
   const from = { transcript: "stated by the agent", live: "stated by the agent, matched by time", description: "stated in the call's description" }[intent.source];
-  return h("figure", { className: "say" }, h("blockquote", { className: "clamp" }, intent.text), h("figcaption", {}, h("span", { title: "What the agent said it was doing, in its own words. Switchboard never guesses at reasons." }, from)));
+  return said("say" + id, intent.text, h("span", { title: "What the agent said it was doing, in its own words. Switchboard never guesses at reasons." }, from));
 }
 
 const options = (qs) => (qs || []).map((q) => [qs.length > 1 && h("p", {}, q.question), h("div", { className: "options" }, (q.options || []).map((o) => h("div", { title: o.description || "" }, h("strong", {}, o.label), o.description && h("span", { className: "dim" }, brief(o.description, 90)))))]);
@@ -35,12 +48,12 @@ function need(item, more, id) {
   const asks = item.kind === "approval" || item.kind === "question";
   return h("section", { className: "need " + st.tone },
     h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, `${st.label} · ${ago(item.since)}`), h("h2", {}, item.kind === "finished" ? "Finished. Is it what you wanted?" : headline(item)))),
-    item.kind === "approval" && [h("pre", {}, e.detail.command || e.detail.path || e.summary), h("p", { className: "small dim" }, "in ", h("code", {}, e.cwd)), meter(e.risk), stated(item.intent),
+    item.kind === "approval" && [h("pre", {}, e.detail.command || e.detail.path || e.summary), h("p", { className: "small dim" }, "in ", h("code", {}, e.cwd)), meter(e.risk), stated(item.intent, e.id),
       e.risk.rules.length > 0 && fold(`rules${e.id}`, "Why it is flagged", () => rules(e.risk))],
     item.kind === "question" && options(e.detail.questions),
-    (item.kind === "finished" || item.kind === "failure") && e.detail.message && h("figure", { className: "say" }, h("blockquote", { className: "clamp" }, e.detail.message), h("figcaption", {}, h("a", { href: sessionUrl(id, "timeline", { focus: e.id }) }, "Read all of it"))),
+    (item.kind === "finished" || item.kind === "failure") && e.detail.message && said("say" + e.id, e.detail.message, h("a", { href: sessionUrl(id, "timeline", { focus: e.id }) }, "Read it in the timeline")),
     h("div", { className: "row-actions" }, asks && h("span", { className: "hint" }, icon("terminal"), "Answer in the terminal"),
-      h("button", { onclick: () => context.clear(item), title: asks ? "Takes this out of your queue without answering it. Use it if the request is no longer on screen in the terminal" : "Takes this out of your queue until the agent finishes another turn" }, asks ? "Dismiss" : "Mark reviewed", h("kbd", {}, "d")),
+      h("button", { onclick: () => context.clear(item), title: asks ? "Takes this out of your queue without answering it. Use it if the request is no longer on screen in the terminal" : "Takes this out of your queue. From then on, only what happens afterwards counts as new" }, asks ? "Dismiss" : "Mark reviewed", h("kbd", {}, "d")),
       more > 0 && h("span", { className: "dim small" }, `and ${more} more after this`)));
 }
 
@@ -65,15 +78,15 @@ function tile(id, key, ico, label, lines, preset, tone) {
 
 // ---------- the card ----------
 
-/** What happened while the user was away, or one clear statement that nothing did. */
+/** What happened since the user last marked the session reviewed, or one clear statement that nothing did. */
 function changes(c, tiles) {
-  const seen = c.last_looked;
+  const seen = c.last_reviewed;
   if (!c.actions && !tiles.some((t) => t.has)) {
     return h("section", { className: "since none" }, h("span", { className: "tile small done" }, icon("check")),
-      h("div", {}, h("strong", {}, seen ? "Nothing new since you last looked" : "Nothing has happened yet"), seen && h("div", { className: "dim small" }, `You were here ${since(seen)}`)));
+      h("div", {}, h("strong", {}, seen ? "Nothing new since you last reviewed" : "Nothing has happened yet"), seen && h("div", { className: "dim small" }, `You marked this reviewed ${since(seen)}`)));
   }
   return h("section", { className: "since" },
-    h("div", { className: "since-head" }, icon("eye"), h("strong", {}, seen ? "Since you last looked" : "So far"), h("span", { className: "when" }, seen ? since(seen) : "your first look")),
+    h("div", { className: "since-head" }, icon("eye"), h("strong", {}, seen ? "Since you last reviewed" : "So far"), h("span", { className: "when", title: seen ? "When you last pressed Mark reviewed" : "This starts over each time you press Mark reviewed" }, seen ? since(seen) : "not reviewed yet")),
     h("div", { className: "stats" }, tiles.map((t) => t.el)), tiles.find((t) => t.list)?.list, did(c.counts),
     c.fixed > 0 && h("p", { className: "dim small" }, `${count(c.fixed, "failure")} later passed and ${c.fixed === 1 ? "is" : "are"} not counted.`));
 }
@@ -102,7 +115,7 @@ function details(id, v) {
   const out = end?.detail || d;
   const show = (title, text, cls = "") => text && [h("h4", {}, title), h("pre", { className: cls }, text)];
   return h("div", { className: "detail" },
-    e.tool_call_id && e.kind !== "question_asked" && [stated(intent), meter(e.risk), rules(e.risk)],
+    e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
     show("Command", d.command), !d.command && show("File", d.path), show("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
     d.old != null && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
@@ -153,7 +166,7 @@ function line(id, t, waiting, focus) {
     for (const k of r.type === "reads" ? ["g" + key(r)] : ["e" + key(r)]) { open.add(k); open.delete("-" + k); }
     context.refresh();
   };
-  return [drawLine(turns, { key, picked: row && key(row), pick, lastLooked: t.last_looked }),
+  return [drawLine(turns, { key, picked: row && key(row), pick, lastReviewed: t.last_reviewed }),
     row ? h("ol", { className: "steps picked" }, step(id, row, focus)) : h("p", { className: "dim hint-line" }, "Pick a point on the line to see what happened there. The arrow keys move along it.")];
 }
 
@@ -177,7 +190,7 @@ async function timeline(id, query) {
   const waiting = (r) => r.type === "action" && !r.end && asked.has(r.event.tool_call_id) && r.event.id !== focus;
   const filtered = extra > 0 || params.has("preset");
 
-  let divided = !t.last_looked;
+  let divided = !t.last_reviewed;
   const last = t.turns.length - 1;
   const turns = t.turns.map((u, i) => {
     const rows = u.rows;
@@ -185,11 +198,11 @@ async function timeline(id, query) {
     const has = (r) => (r.type === "reads" ? r.rows.some(has) : r.event.id === focus || r.end?.id === focus);
     const first = rows[0].type === "reads" ? rows[0].rows[0].event : rows[0].event;
     const prompt = first.kind === "prompt" ? first : null;
-    const fresh = t.last_looked && rows.some((r) => (r.type === "reads" ? r.rows[0].event.ts : r.event.ts) > t.last_looked);
+    const fresh = t.last_reviewed && rows.some((r) => (r.type === "reads" ? r.rows[0].event.ts : r.event.ts) > t.last_reviewed);
     if (focus && rows.some(has)) { open.add(key); open.delete("-" + key); }
     const body = () => h("ol", { className: "steps" }, rows.filter((r) => !waiting(r)).filter((r) => filtered || r.event !== prompt || (prompt?.detail.text || "").length > 90 || r.event?.id === focus).flatMap((r) => {
       const ts = r.type === "reads" ? r.rows[0].event.ts : r.event.ts;
-      const line = !divided && ts > t.last_looked && ((divided = true), h("li", { className: "divider" }, "New since you last looked"));
+      const line = !divided && ts > t.last_reviewed && ((divided = true), h("li", { className: "divider" }, "New since you last reviewed"));
       return [line, step(id, r, focus)].filter(Boolean);
     }));
     const n = rows.reduce((s, r) => s + (r.type === "reads" ? r.rows.length : r.type === "action" ? 1 : 0), 0);
@@ -202,7 +215,7 @@ async function timeline(id, query) {
       h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List, grouped by prompt"], ["line", "Line, drawn along time"]].map(([v, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === v), onclick: () => setLayout(v) }, icon(v)))),
       h("button", { className: "icon-btn" + (extra ? " on" : ""), "aria-expanded": String(open.has("filters")), title: "More filters", "aria-label": "More filters", onclick: () => { open.has("filters") ? open.delete("filters") : open.add("filters"); context.refresh(); } }, icon("filter"), extra || null)),
     open.has("filters") && h("div", { className: "filters more" }, pick("category", "Any category", CATEGORIES.map((c) => [c, c])), pick("actor", "Anyone", [["user", "me"], ["agent", "agent"], ["subagent", "subagents"], ["system", "system"]]),
-      pick("risk", "Any risk", [["normal", "normal and up"], ["high", "high and up"], ["critical", "critical"]]), t.last_looked && pick("since", "Any time", [[t.last_looked, "since I last looked"]]),
+      pick("risk", "Any risk", [["normal", "normal and up"], ["high", "high and up"], ["critical", "critical"]]), t.last_reviewed && pick("since", "Any time", [[t.last_reviewed, "since I last reviewed"]]),
       h("input", { id: "f-q", type: "search", placeholder: "File or command", "aria-label": "File or command", value: params.get("q") || "", onchange: (e) => set("q", e.target.value) })),
     params.has("agent") && h("p", { className: "small" }, "Showing one agent. ", h("a", { href: sessionUrl(id, "timeline") }, "Show everything")),
     turns.length && layout === "line" ? line(id, t, waiting, focus) : turns.length ? turns : h("p", { className: "dim" }, "Nothing matches these filters."),
@@ -223,7 +236,7 @@ async function state(id) {
   const layer = (key, ico, title, sub, body, warn) => h("div", { className: "layer" + (warn ? " warn" : "") }, h("span", { className: "tile calm" }, icon(ico)), fold(key + id, h("span", {}, h("strong", {}, title), h("span", { className: "dim small" }, sub)), body));
   return [
     h("section", { className: "gauge" },
-      h("div", { className: "ring", role: "img", "aria-label": part == null ? "Context use not known yet" : `${Math.round(part * 100)}% of context used`, title: "How full the agent's memory is. When it fills up, the harness replaces the conversation with a summary", style: { "--p": `${Math.min(100, (part || 0) * 100)}%` } }, h("strong", {}, part == null ? "?" : part < 0.01 ? "<1%" : `${Math.round(part * 100)}%`)),
+      h("div", { className: "ring", role: "img", "aria-label": part == null ? "Context use not known yet" : `${Math.round(part * 100)}% of context used`, title: "How full the agent's memory is. When it fills up, the harness replaces what was said with a summary", style: { "--p": `${Math.min(100, (part || 0) * 100)}%` } }, h("strong", {}, part == null ? "?" : part < 0.01 ? "<1%" : `${Math.round(part * 100)}%`)),
       h("div", {}, h("h2", {}, "Reconstructed state"), h("p", { className: "dim small" }, used ? `About ${short(used)}${size ? ` of ${short(size)}` : ""} tokens used` : "Context use is known after a finished turn"),
         h("p", { className: "dim small" }, "What the agent is probably working from. Not its exact context: the system prompt, tool definitions and some messages are not visible here."))),
     h("div", { className: "layers" },
@@ -245,8 +258,92 @@ let latest = 0;
 let wide = null; // the user's choice, or null to follow the view: the line needs the room
 const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
 
-export async function render({ session: id, view, query }, refresh) {
+/** Where something is, from the outside in. */
+const crumbs = (keys, here) => [keys.filter(Boolean).map((k) => [h("a", { href: placeUrl(k), title: `Open this ${kindOf(k)}` }, name(k)), h("span", { className: "slash", "aria-hidden": "true" }, "›")]), h("span", {}, here)];
+const close = () => h("a", { className: "icon-btn", href: "#/", title: "Close (Esc)", "aria-label": "Close" }, icon("x"));
+function heading(key, text, custom, fallback, tip) {
+  const el = h("h1", {}, h("span", { title: tip }, text), " ", renameButton(key, () => renameIn(el, key, custom, fallback, context.redraw)));
+  return el;
+}
+
+const deleteButton = (key) => h("button", { className: "icon-btn", title: `Delete this ${kindOf(key)}. It can be restored from the Trash for 30 days`, "aria-label": `Delete this ${kindOf(key)}`, onclick: () => context.remove(key) }, icon("trash"));
+
+const COLORS = ["blue", "teal", "green", "purple", "pink", "gray"];
+let painting = null; // whose colours are open
+const paintButton = (key, color) => h("button", { className: "icon-btn", "data-tint": color, "aria-expanded": String(painting === key), title: `Color this ${kindOf(key)}`, "aria-label": `Color this ${kindOf(key)}`, onclick: () => { painting = painting === key ? null : key; context.redraw(); } }, icon("drop"));
+/** Red, orange and yellow are missing on purpose: they mean that something needs the user. */
+function swatches(key, color) {
+  if (painting !== key) return null;
+  const pick = (c) => async () => { await api("/colors", { key, color: c }).catch((e) => context.toast(e.message)); context.redraw(); };
+  return h("div", { className: "swatches", role: "group", "aria-label": "Color" }, ["", ...COLORS].map((c) => h("button", { "data-tint": c || null, "aria-pressed": String(c === (color || "")), title: c ? c[0].toUpperCase() + c.slice(1) : "No color", "aria-label": c || "No color", onclick: pick(c) }, c === (color || "") ? icon("check") : !c && icon("x"))));
+}
+
+/** Saved on Enter or when the user clicks away. Shown when hovering over the name. */
+const describing = (key) => h("textarea", { id: "about", rows: 1, maxLength: 300, placeholder: "Add a description", "aria-label": `Description of this ${kindOf(key)}`, value: description(key),
+  onchange: async (e) => { await api("/descriptions", { key, text: e.target.value }).catch((err) => context.toast(err.message)); context.redraw(); },
+  onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); } } });
+
+let picking = null; // a new group being put together: { project, chosen, name }
+export const pick = (project) => { picking = { project, chosen: new Set(), name: "" }; };
+
+function picker(list) {
+  const p = picking;
+  const make = h("button", { className: "primary", type: "submit" });
+  const update = () => { make.disabled = !p.chosen.size; make.textContent = p.chosen.size ? `Group ${count(p.chosen.size, "session")}` : "Choose sessions"; };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (await context.gather(p.project, list.map((n) => n.session_id).filter((s) => p.chosen.has(s)), p.name)) picking = null;
+  };
+  const option = (n) => h("label", { className: "option" },
+    h("input", { type: "checkbox", checked: p.chosen.has(n.session_id), onchange: (e) => { e.target.checked ? p.chosen.add(n.session_id) : p.chosen.delete(n.session_id); update(); } }),
+    h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, n.group ? `Now in ${name(keysOf(n).group)}` : statusOf(n.status, n.level).label)));
+  update();
+  return h("form", { className: "members picker", onsubmit: submit }, h("h2", {}, "New group"),
+    h("input", { id: "group-name", maxLength: 60, placeholder: "Name (optional)", "aria-label": "Name of the new group", value: p.name, oninput: (e) => { p.name = e.target.value; } }),
+    list.map(option),
+    h("div", { className: "row-actions" }, make, h("button", { type: "button", onclick: () => { picking = null; context.redraw(); } }, "Cancel")));
+}
+
+/** A project or group: what is in it, and what can be done with it. */
+function renderPlace(key, refresh) {
+  const same = shown === key;
+  if (picking?.project !== key) picking = null;
+  if (refresh && same && panel.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
+  const list = context.nodes().filter((n) => inside(key, n));
+  const group = kindOf(key) === "group";
+  const project = group && list.length ? keysOf(list[0]).project : null;
+  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
+  const section = (g, rows) => h("section", { className: "members" }, g && h("h2", {}, h("a", { href: placeUrl(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
+  const groups = group ? [] : [...Map.groupBy(list.filter((n) => n.group), (n) => keysOf(n).group)];
+  const loose = group ? list : list.filter((n) => !n.group);
+  const top = same ? panel.querySelector(".scroll")?.scrollTop : 0;
+  const active = same && panel.contains(document.activeElement) ? [...panel.querySelectorAll("a, button")].indexOf(document.activeElement) : -1;
+  panel.classList.remove("wide");
+  panel.hidden = false;
+  panel.replaceChildren(
+    h("header", { className: "plain" },
+      h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), h("span", { className: "grow" }), list.length > 0 && focusButton(key, context.focus(), context.set), known(key) && paintButton(key, colorOf(key)), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
+      known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
+      known(key) && describing(key), known(key) && swatches(key, colorOf(key))),
+    h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
+      !group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group")),
+      groups.map(([g, rows]) => section(g, rows)), loose.length > 0 && section(null, loose),
+      !list.length && known(key) && h("p", { className: "dim" }, !size(key) ? "Nothing in it yet. Drag a session here, on the map or in the sidebar." : "No recent sessions here. Older ones appear with “Show older” on the map."),
+      group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { title: "Removes the group. Its sessions stay in the project", onclick: () => { location.hash = placeUrl(project); context.move(key, "apart"); } }, "Ungroup")),
+      folders(key).length > 0 && h("section", { className: "members" }, h("h2", {}, "Folders", h("span", { className: "dim small" }, "where its sessions were started")),
+        h("ul", { className: "folders" }, folders(key).map((f) => h("li", {}, icon("folder"), h("code", {}, f.path), h("span", { className: "dim small" }, count(f.sessions, "session")))))),
+    ]));
+  if (picking && !picking.shown) panel.querySelector("#group-name")?.focus();
+  if (picking) picking.shown = true;
+  panel.querySelector(".scroll").scrollTop = top;
+  if (active >= 0) panel.querySelectorAll("a, button")[active]?.focus({ preventScroll: true });
+  shown = key;
+}
+
+export async function render({ session: id, place, view, query }, refresh) {
   const mine = ++latest;
+  if (place) return renderPlace(place, refresh);
+  picking = null;
   if (!id) {
     panel.hidden = true;
     panel.replaceChildren();
@@ -262,7 +359,9 @@ export async function render({ session: id, view, query }, refresh) {
   const st = statusOf(c.status, c.needs[0]?.level);
   const tab = (v, label, ico, hint) => h("a", { title: hint, href: sessionUrl(id, v), "aria-current": v === view ? "page" : null }, icon(ico), label);
   const goal = c.goal?.text || "";
-  const long = brief(goal) !== goal.trim() || c.latest_ask;
+  const key = "session:" + id;
+  const long = (goal && c.name) || brief(goal) !== goal.trim() || c.latest_ask;
+  const start = brief(goal, 110) || "No prompt recorded";
   const scroller = panel.querySelector(".scroll");
   const same = shown === id + view;
   const keep = same ? scroller?.scrollTop : null;
@@ -273,16 +372,17 @@ export async function render({ session: id, view, query }, refresh) {
   panel.hidden = false;
   panel.replaceChildren(
     h("header", {},
-      h("div", { className: "crumbs" }, h("span", { title: c.project }, name(c.project)), (view || !c.needs.length) && h("span", { className: "chip " + st.tone }, icon(st.icon), st.label), h("span", { className: "grow" }),
-        c.archived
-          ? h("a", { className: "icon-btn on", href: "#/archive/" + c.archived, title: "Saved in the Archive. Open the copy", "aria-label": "Open in the Archive" }, icon("archive"))
-          : h("button", { className: "icon-btn", title: "Save this conversation to the Archive", "aria-label": "Save to the Archive", onclick: () => context.archive(id) }, icon("archive")),
+      h("div", { className: "crumbs" }, crumbs([c.project && "project:" + c.project, c.group && "group:" + c.group], "Session"), (view || !c.needs.length) && h("span", { className: "chip " + st.tone }, icon(st.icon), st.label), h("span", { className: "grow" }),
+        focusButton(key, context.focus(), context.set), paintButton(key, c.color),
+        h("button", { className: "icon-btn" + (c.archived ? " on" : ""), "aria-pressed": String(!!c.archived), title: c.archived ? "Saved in the Archive. Click to take it out" : "Save this session to the Archive", "aria-label": "Save to the Archive", onclick: () => context.archive(id, !c.archived) }, icon("archive")),
+        !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
-        h("a", { className: "icon-btn", href: "#/", title: "Close (Esc)", "aria-label": "Close" }, icon("x"))),
-      h("h1", {}, brief(goal, 110) || "No prompt recorded"),
+        close()),
+      heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`), swatches(key, c.color),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("p", { className: "quote" }, goal), c.latest_ask && [h("h4", {}, "Latest ask"), h("p", { className: "quote" }, c.latest_ask.text)]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
-    h("div", { className: "scroll" }, body));
+    h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
+  trim();
   const s = panel.querySelector(".scroll");
   const drawn = s.querySelector(".track");
   if (drawn) drawn.scrollLeft = left === Infinity ? drawn.scrollWidth : left;

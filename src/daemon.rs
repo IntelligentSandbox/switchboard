@@ -2,13 +2,14 @@
 use crate::event::SCHEMA_VERSION;
 use crate::ingest::Ingest;
 use crate::paths::{self, Paths};
-use crate::risk::Rules;
+use crate::risk::{Rules, Rulesets};
 use crate::store::Store;
-use crate::{api, archive, attention, views};
+use crate::{api, archive, attention, trash, views};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
@@ -30,6 +31,9 @@ pub struct App {
     pub updates: broadcast::Sender<Value>,
     pub token: String,
     pub port: u16,
+    /// Where the user's own rule file would be.
+    pub rules_file: PathBuf,
+    pub home: PathBuf,
 }
 
 /// A message on the socket. Out-of-tree event sources use the same format.
@@ -53,22 +57,59 @@ impl App {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn ingest(&self) -> MutexGuard<'_, Ingest> {
+        self.ingest.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the rules for every agent's next action, and for what is waiting now. Nothing is saved if it fails.
+    /// Returns what they were, for undoing it.
+    pub fn change_rules(&self, change: impl FnOnce(&mut Rulesets) -> Result<()>) -> Result<Rulesets> {
+        let mut ingest = self.ingest(); // always locked before the store
+        let store = self.store();
+        let before = rulesets(&store)?;
+        let mut sets = before.clone();
+        change(&mut sets)?;
+        let old = std::mem::replace(&mut ingest.rules, Rules::load(&self.rules_file, sets.changes(), &self.home)?);
+        let done = store.atomic(|| {
+            store.set("rules", &serde_json::to_string(&sets)?)?;
+            ingest.recheck(&store)
+        });
+        match done {
+            Ok(critical) => {
+                let shown = views::inbox(&store, now())?.items;
+                self.announce(&store, critical.into_iter().filter(|id| shown.iter().any(|i| i.event["id"] == *id)))?;
+                let _ = self.updates.send(json!({"type": "change", "session_id": null}));
+                Ok(before)
+            }
+            Err(e) => {
+                ingest.rules = old;
+                Err(e)
+            }
+        }
+    }
+
+    /// Tells open pages about new critical requests.
+    fn announce(&self, store: &Store, critical: impl IntoIterator<Item = i64>) -> Result<()> {
+        for id in critical {
+            if let Some(e) = store.event(id)? {
+                let _ = self.updates.send(json!({"type": "critical", "event_id": id, "session_id": e.session_id, "summary": e.summary, "why": e.risk.rules.first().map(|r| &r.why)}));
+            }
+        }
+        Ok(())
+    }
+
     fn message(self: &Arc<Self>, bytes: &[u8]) -> Result<()> {
         let m: Message = serde_json::from_slice(bytes).context("bad message")?;
         if m.v != SCHEMA_VERSION || m.kind != "hook" {
             bail!("unsupported message: version {}, type {}", m.v, m.kind);
         }
-        let mut ingest = self.ingest.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ingest = self.ingest();
         let mut store = self.store();
         let out = ingest.payload(&mut store, &m.harness, m.ts, m.payload)?;
         if let (Some(session), true) = (&out.session_id, out.user_acted) {
             attention::acted(&store, session, m.ts)?;
         }
-        for id in out.critical {
-            if let Some(e) = store.event(id)? {
-                let _ = self.updates.send(json!({"type": "critical", "event_id": id, "session_id": e.session_id, "summary": e.summary, "why": e.risk.rules.first().map(|r| &r.why)}));
-            }
-        }
+        self.announce(&store, out.critical)?;
         let _ = self.updates.send(json!({"type": "change", "session_id": out.session_id}));
         for (harness, session, path) in out.transcripts {
             let app = self.clone();
@@ -96,7 +137,7 @@ impl App {
         let mut buf = vec![];
         f.read_to_end(&mut buf)?;
         let text = String::from_utf8_lossy(&buf);
-        let ingest = self.ingest.lock().unwrap_or_else(|e| e.into_inner());
+        let ingest = self.ingest();
         ingest.transcript(&self.store(), harness, session, &text)?;
         drop(ingest);
         if self.store().setting("archive_all")?.as_deref() == Some("1") {
@@ -114,13 +155,17 @@ impl App {
         let all = crate::adapter::all();
         let harness = all.iter().find(|h| h.id() == last.harness).context("unknown harness")?;
         let raw: Value = serde_json::from_str(&raw)?;
+        let path = harness.transcript_path(&raw);
         // Read without holding the store, since a long conversation is a large file.
-        let Some(text) = harness.transcript_path(&raw).and_then(|p| std::fs::read(p).ok()) else { return Ok(None) };
+        let text = path.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
         let messages = harness.conversation(&String::from_utf8_lossy(&text));
+        let store = self.store();
         if messages.is_empty() {
-            return Ok(None);
+            return if auto { Ok(None) } else { archive::put_back(&store, session) };
         }
-        archive::save(&self.store(), session, last.project.as_deref(), &messages, auto, now())
+        let cwd = views::start_dir(&store, session)?;
+        let from = archive::Source { session, project: last.project.as_deref(), harness: Some(&last.harness), cwd, transcript: path };
+        archive::save(&store, &from, &messages, auto, now())
     }
 
     /// Announces a break when one starts and something is waiting for it.
@@ -138,6 +183,10 @@ impl App {
     }
 }
 
+pub fn rulesets(store: &Store) -> Result<Rulesets> {
+    Rulesets::read(store.setting("rules")?.as_deref())
+}
+
 pub fn run(paths: &Paths, port: u16) -> Result<()> {
     paths.create()?;
     // Everything the daemon creates, including SQLite's side files, is private to the user.
@@ -145,12 +194,11 @@ pub fn run(paths: &Paths, port: u16) -> Result<()> {
         fn umask(mask: ModeT) -> ModeT;
     }
     unsafe { umask(0o077) };
-    let rules = Rules::load(&paths.rules())?;
     let home = paths::home().context("HOME is not set")?;
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(paths, port, rules, home))
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(paths, port, home))
 }
 
-async fn serve(paths: &Paths, port: u16, rules: Rules, home: std::path::PathBuf) -> Result<()> {
+async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let sock = paths.socket();
     if UnixStream::connect(&sock).await.is_ok() {
         bail!("already running: {}", paths.url().unwrap_or_default());
@@ -158,12 +206,15 @@ async fn serve(paths: &Paths, port: u16, rules: Rules, home: std::path::PathBuf)
     let web = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port}"))?;
     let port = web.local_addr()?.port();
     let store = Store::open(&paths.db(), paths.secret("host_id")?)?;
+    let rules = Rules::load(&paths.rules(), rulesets(&store)?.changes(), &home)?;
     let app = Arc::new(App {
         store: Mutex::new(store),
-        ingest: Mutex::new(Ingest::new(rules, home)),
+        ingest: Mutex::new(Ingest::new(rules, home.clone())),
         updates: broadcast::channel(256).0,
         token: paths.secret("token")?,
         port,
+        rules_file: paths.rules(),
+        home,
     });
     let _ = std::fs::remove_file(&sock); // left behind by a crash
     let events = UnixListener::bind(&sock)?;
@@ -178,6 +229,18 @@ async fn serve(paths: &Paths, port: u16, rules: Rules, home: std::path::PathBuf)
             every.tick().await;
             if let Err(e) = ticker.tick() {
                 eprintln!("sb: {e:#}");
+            }
+        }
+    });
+    let cleaner = app.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            every.tick().await;
+            let app = cleaner.clone();
+            let done = tokio::task::spawn_blocking(move || trash::purge(&app.store(), now())).await;
+            if let Ok(Err(e)) = done {
+                eprintln!("sb: could not empty the trash: {e:#}");
             }
         }
     });

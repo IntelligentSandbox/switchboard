@@ -1,6 +1,7 @@
 //! Everything the UI shows, computed from the event log on read.
 use crate::archive;
 use crate::event::{Actor, Category, Event, Kind, Level};
+use crate::layout::{Key, Layout, Place};
 use crate::store::Store;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -70,6 +71,10 @@ pub struct InboxItem {
     pub kind: &'static str,
     pub level: Level,
     pub goal: String,
+    /// The user's name for the session.
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub place: Place,
     pub intent: Option<Intent>,
     pub since: i64,
 }
@@ -77,26 +82,29 @@ pub struct InboxItem {
 #[derive(Debug, Serialize)]
 pub struct Inbox {
     pub items: Vec<InboxItem>,
-    /// Hidden by "focus on this project".
+    /// Hidden by the focus.
     pub held: usize,
     pub working: usize,
     /// Finished work waiting for review, in all projects.
     pub to_review: usize,
     pub review_limit: usize,
-    pub current_project: Option<String>,
+    /// The project, group or session being focused on.
     pub focus: Option<String>,
 }
 
 pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
     let focus = store.setting("focus")?.filter(|f| !f.is_empty());
-    build_inbox(store, now, focus)
+    build_inbox(store, now, focus, false)
 }
 
-fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> {
+/// Deleted sessions count only with `deleted`, except for critical approvals.
+fn build_inbox(store: &Store, now: i64, focus: Option<String>, deleted: bool) -> Result<Inbox> {
     let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
     let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
     let cleared: HashSet<i64> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+
+    let layout = Layout::load(store)?;
 
     let mut open: HashMap<String, Vec<(&'static str, Event)>> = HashMap::new();
     for r in store.open_requests(None)? {
@@ -116,36 +124,40 @@ fn build_inbox(store: &Store, now: i64, focus: Option<String>) -> Result<Inbox> 
             match e.kind {
                 Kind::TurnEnd if e.detail_str("outcome") == Some("failed") => found.push(("failure", e)),
                 Kind::TurnEnd => found.push(("finished", e)),
-                Kind::Prompt if found.is_empty() && now - last_seen < QUIET_AFTER && !ended(store, &session)? => working += 1,
+                Kind::Prompt if found.is_empty() && now - last_seen < QUIET_AFTER && !ended(store, &session)? && !layout.trashed(&session) => working += 1,
                 _ => {}
             }
         }
-        found.retain(|(_, e)| !cleared.contains(&e.id));
+        let hidden = !deleted && layout.trashed(&session);
+        found.retain(|(kind, e)| !cleared.contains(&e.id) && (!hidden || (*kind == "approval" && e.risk.level == Level::Critical)));
         if found.is_empty() {
             continue;
         }
         let goal = goal(store, &session)?.map(|g| g.summary).unwrap_or_default();
+        let (name, place) = (user_state(store, &session)?.name, layout.of(store, &session)?);
         for (kind, e) in found {
             let intent = if kind == "approval" { intent(store, &e)? } else { None };
-            items.push(InboxItem { kind, level: e.risk.level, goal: goal.clone(), intent, since: e.ts, event: light(&e, true) });
+            items.push(InboxItem { kind, level: e.risk.level, goal: goal.clone(), name: name.clone(), place, intent, since: e.ts, event: light(&e, true) });
         }
     }
 
-    let current_project = store.setting("current_project")?;
-    let project = |i: &InboxItem| i.event["project"].as_str().map(str::to_owned);
+    let current = match store.setting("current_session")? {
+        Some(s) => layout.of(store, &s)?.project,
+        None => None,
+    };
     let is_critical = |i: &InboxItem| i.kind == "approval" && i.level == Level::Critical;
     let to_review = items.iter().filter(|i| i.kind == "finished").count();
     let before = items.len();
-    if focus.is_some() {
-        items.retain(|i| is_critical(i) || project(i) == focus);
+    if let Some(key) = focus.as_deref().and_then(Key::parse) {
+        items.retain(|i| is_critical(i) || key.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place));
     }
     let held = before - items.len();
-    items.sort_by_key(|i| (!is_critical(i), project(i) != current_project, i.since));
+    items.sort_by_key(|i| (!is_critical(i), current.is_none() || i.place.project != current, i.since));
     let review_limit = store.setting("review_limit")?.and_then(|s| s.parse().ok()).unwrap_or(3);
-    Ok(Inbox { items, held, working, to_review, review_limit, current_project, focus })
+    Ok(Inbox { items, held, working, to_review, review_limit, focus })
 }
 
-fn ended(store: &Store, session: &str) -> Result<bool> {
+pub fn ended(store: &Store, session: &str) -> Result<bool> {
     let last: Option<String> = store
         .db
         .query_row("SELECT kind FROM events WHERE session_id = ? AND kind IN ('session_start', 'session_end') ORDER BY ts DESC, id DESC LIMIT 1", [session], |r| r.get(0))
@@ -153,8 +165,14 @@ fn ended(store: &Store, session: &str) -> Result<bool> {
     Ok(last.as_deref() == Some("session_end"))
 }
 
+/// The folder a session was started in.
+pub fn start_dir(store: &Store, session: &str) -> Result<Option<String>> {
+    let mut q = store.db.prepare_cached("SELECT cwd FROM events WHERE session_id = ? AND cwd IS NOT NULL ORDER BY ts, id LIMIT 1")?;
+    Ok(q.query_row([session], |r| r.get(0)).optional()?)
+}
+
 /// The user's first prompt in the session.
-fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
+pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
     Ok(store.events("id = (SELECT id FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user' ORDER BY ts, id LIMIT 1)", &[&session])?.pop())
 }
 
@@ -178,24 +196,41 @@ fn light(e: &Event, keep_message: bool) -> Value {
 pub struct SessionRow {
     pub session_id: String,
     pub harness: String,
-    pub project: Option<String>,
+    /// The path of its repository.
+    pub folder: Option<String>,
+    /// The folder it was started in.
+    pub cwd: Option<String>,
+    /// The user wants it on the map until then, however old it is.
+    #[serde(skip)]
+    pub shown_until: i64,
+    #[serde(flatten)]
+    pub place: Place,
+    pub name: Option<String>,
+    pub color: Option<String>,
     pub goal: String,
     pub last_seen: i64,
     pub ended: bool,
 }
 
+/// The latest sessions, and any the user put on the map. Not those in the trash.
 pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
     let mut q = store.db.prepare_cached(
-        "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1)
-         FROM events e GROUP BY session_id ORDER BY MAX(ts) DESC LIMIT 200",
+        "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1),
+         (SELECT COALESCE(shown_until, 0) FROM sessions s WHERE s.session_id = e.session_id) AS shown
+         FROM events e WHERE session_id NOT IN (SELECT session_id FROM sessions WHERE trash_id IS NOT NULL)
+         GROUP BY session_id ORDER BY COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
     )?;
-    let rows: Vec<(String, String, i64, Option<String>)> =
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    type Found = (String, String, i64, Option<String>, Option<i64>);
+    let rows: Vec<Found> =
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+    let layout = Layout::load(store)?;
     rows.into_iter()
-        .map(|(session_id, harness, last_seen, project)| {
+        .map(|(session_id, harness, last_seen, folder, shown)| {
             let goal = goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
             let ended = ended(store, &session_id)?;
-            Ok(SessionRow { goal, ended, session_id, harness, project, last_seen })
+            let (place, Mine { name, color, .. }) = (layout.place(&session_id, folder.as_deref()), user_state(store, &session_id)?);
+            let cwd = start_dir(store, &session_id)?;
+            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, color, last_seen })
         })
         .collect()
 }
@@ -206,7 +241,12 @@ pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
 #[derive(Debug, Serialize)]
 pub struct Node {
     pub session_id: String,
-    pub project: Option<String>,
+    pub folder: Option<String>,
+    pub cwd: Option<String>,
+    #[serde(flatten)]
+    pub place: Place,
+    pub name: Option<String>,
+    pub color: Option<String>,
     pub harness: String,
     pub goal: String,
     /// approval | question | failure | finished | working | interrupted | quiet | ended
@@ -231,14 +271,14 @@ pub struct AgentNode {
 /// Sessions worth drawing: those that need the user or were active in the last day. `all` adds older ones.
 pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
-    for i in build_inbox(store, now, None)?.items {
+    for i in build_inbox(store, now, None, false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
     let mut out = vec![];
     for s in sessions(store)? {
         let need = needs.remove(&s.session_id);
-        if need.is_none() && !all && (s.ended || now - s.last_seen > DAY) {
+        if need.is_none() && !all && s.shown_until <= now && (s.ended || now - s.last_seen > DAY) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
@@ -247,7 +287,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, project: s.project, harness: s.harness, goal: s.goal });
+        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -342,12 +382,15 @@ impl Lines {
 #[derive(Debug, Serialize)]
 pub struct Card {
     pub session_id: String,
-    pub project: Option<String>,
+    #[serde(flatten)]
+    pub place: Place,
+    pub name: Option<String>,
+    pub color: Option<String>,
     pub harness: String,
     pub goal: Option<Line>,
     pub latest_ask: Option<Line>,
     pub note: Option<String>,
-    pub last_looked: Option<i64>,
+    pub last_reviewed: Option<i64>,
     pub files: Lines,
     pub failures: Lines,
     /// Failures whose exact command later succeeded.
@@ -362,13 +405,17 @@ pub struct Card {
     pub incomplete: bool,
     /// Its entry in the archive, if saved.
     pub archived: Option<i64>,
+    /// The folder it was started in.
+    pub cwd: Option<String>,
+    pub trashed: bool,
 }
 
 pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
     let events = store.session(session)?;
     let Some(last) = events.last() else { return Ok(None) };
-    let (last_looked, note) = user_state(store, session)?;
-    let new: Vec<&Event> = events.iter().filter(|e| e.ts > last_looked.unwrap_or(0)).collect();
+    let Mine { note, name, color } = user_state(store, session)?;
+    let last_reviewed = last_reviewed(store, session)?;
+    let new: Vec<&Event> = events.iter().filter(|e| e.ts > last_reviewed.unwrap_or(0)).collect();
     let line = |e: &Event, text: &str| Line { text: text.to_owned(), events: vec![e.id] };
 
     let mut files: Vec<Line> = vec![];
@@ -396,21 +443,26 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         .collect();
 
     // A card shows its needs whatever the focus is.
-    let needs: Vec<InboxItem> = build_inbox(store, now, None)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let needs: Vec<InboxItem> = build_inbox(store, now, None, true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
     let status = match needs.first() {
         Some(n) => n.kind,
         None => phase(store, session, last.ts, now)?,
     };
     let counts = carried_out(new.iter().copied());
+    let layout = Layout::load(store)?;
     let text = |e: &Event| Line { text: e.detail_str("text").unwrap_or(&e.summary).to_owned(), events: vec![e.id] };
     Ok(Some(Card {
         session_id: session.to_owned(),
-        project: last.project.clone(),
+        place: layout.of(store, session)?,
+        trashed: layout.trashed(session),
+        cwd: start_dir(store, session)?,
+        name,
+        color,
         harness: last.harness.clone(),
         goal: prompts.first().map(|e| text(e)),
         latest_ask: prompts.last().filter(|_| prompts.len() > 1).map(|e| text(e)),
         note,
-        last_looked,
+        last_reviewed,
         files: Lines::latest(files),
         failures: Lines::latest(failures),
         fixed: fixed.len(),
@@ -428,9 +480,23 @@ fn incomplete(events: &[Event]) -> bool {
     events.first().is_some_and(|e| !matches!(e.kind, Kind::SessionStart | Kind::InstructionsLoaded))
 }
 
-fn user_state(store: &Store, session: &str) -> Result<(Option<i64>, Option<String>)> {
-    let row = store.db.query_row("SELECT last_looked, note FROM sessions WHERE session_id = ?", [session], |r| Ok((r.get(0)?, r.get(1)?)));
-    Ok(row.optional()?.unwrap_or_default())
+/// What the user has added to a session.
+#[derive(Default)]
+pub struct Mine {
+    pub note: Option<String>,
+    pub name: Option<String>,
+    pub color: Option<String>,
+}
+
+pub fn user_state(store: &Store, session: &str) -> Result<Mine> {
+    let mut q = store.db.prepare_cached("SELECT note, name, color FROM sessions WHERE session_id = ?")?;
+    Ok(q.query_row([session], |r| Ok(Mine { note: r.get(0)?, name: r.get(1)?, color: r.get(2)? })).optional()?.unwrap_or_default())
+}
+
+/// When the user last marked this session's work as reviewed.
+fn last_reviewed(store: &Store, session: &str) -> Result<Option<i64>> {
+    let mut q = store.db.prepare_cached("SELECT MAX(c.ts) FROM cleared c JOIN events e ON e.id = c.event_id WHERE e.session_id = ? AND e.kind = 'turn_end'")?;
+    Ok(q.query_row([session], |r| r.get(0))?)
 }
 
 fn relative(path: &str, cwd: Option<&str>) -> String {
@@ -493,7 +559,7 @@ pub struct Turn {
 
 #[derive(Debug, Serialize)]
 pub struct Timeline {
-    pub last_looked: Option<i64>,
+    pub last_reviewed: Option<i64>,
     pub incomplete: bool,
     pub turns: Vec<Turn>,
 }
@@ -519,7 +585,7 @@ pub fn timeline(store: &Store, session: &str, f: &Filter) -> Result<Timeline> {
     for t in &mut turns {
         t.rows = collapse(std::mem::take(&mut t.rows));
     }
-    Ok(Timeline { last_looked: user_state(store, session)?.0, incomplete: incomplete(&events), turns })
+    Ok(Timeline { last_reviewed: last_reviewed(store, session)?, incomplete: incomplete(&events), turns })
 }
 
 /// Folds two or more consecutive quiet reads by the same agent into one row.
@@ -695,19 +761,13 @@ fn mentions(summary: &str, constraint: &str) -> bool {
 
 // ---------- success tests ----------
 
-/// Every project seen, with the user's name for it or a number. The path is what identifies it.
-pub fn projects(store: &Store) -> Result<Vec<Value>> {
-    let mut q = store.db.prepare_cached("SELECT path, COALESCE(name, 'Project ' || id), name IS NOT NULL FROM projects ORDER BY id")?;
-    let rows = q.query_map([], |r| Ok(json!({"path": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "renamed": r.get::<_, bool>(2)?})))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
 /// `today` is when the user's current day began. Only the browser knows the time zone.
 pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
     let days_ago = |ts: i64| if ts >= today { 0 } else { (today - ts + DAY - 1) / DAY };
     let prompts = store.events("kind = 'prompt' AND actor = 'user' AND ts > ?", &[&(now - 28 * DAY)])?;
     let mut days: Vec<(i64, usize, usize)> = vec![]; // (days ago, prompts, switches)
-    let mut prev: Option<&Event> = None;
+    let layout = Layout::load(store)?;
+    let mut prev: Option<Option<i64>> = None;
     for p in &prompts {
         let ago = days_ago(p.ts);
         if days.last().is_none_or(|d| d.0 != ago) {
@@ -715,8 +775,10 @@ pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
         }
         let d = days.last_mut().expect("just pushed");
         d.1 += 1;
-        d.2 += usize::from(prev.is_some_and(|q| q.project != p.project));
-        prev = Some(p);
+        // Counted by the user's own projects, so two folders in one project are not a switch.
+        let project = layout.place(&p.session_id, p.project.as_deref()).project;
+        d.2 += usize::from(prev.is_some_and(|q| q != project));
+        prev = Some(project);
     }
     let first: Option<i64> = store.db.query_row("SELECT MIN(ts) FROM events", [], |r| r.get(0))?;
     let mut q = store.db.prepare_cached("SELECT acted_ts - ts FROM opens WHERE acted_ts IS NOT NULL AND ts > ? ORDER BY 1")?;
@@ -730,7 +792,7 @@ pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::ingest::tests::{replay, replay_into};
 
@@ -751,7 +813,7 @@ mod tests {
     }
 
     /// Adds a session whose approval is still open.
-    fn waiting(store: &mut Store, session: &str, dir: &str, command: &str, ts: i64) {
+    pub fn waiting(store: &mut Store, session: &str, dir: &str, command: &str, ts: i64) {
         let mut ingest = crate::ingest::Ingest::new(crate::risk::Rules::parse(crate::risk::DEFAULT_RULES).unwrap(), "/home/user".into());
         let base = json!({"session_id": session, "cwd": dir, "prompt_id": "p"});
         let tool = json!({"tool_name": "Bash", "tool_input": {"command": command}});
@@ -779,15 +841,20 @@ mod tests {
         waiting(&mut s, "new-other", "/b", "make", 2000);
         waiting(&mut s, "current", "/a", "make", 3000);
         waiting(&mut s, "critical", "/c", "rm -rf /", 4000);
-        s.set("current_project", "/a").unwrap();
+        s.set("current_session", "current").unwrap();
         let order = |s: &Store| inbox(s, 5000).unwrap().items.iter().map(|i| i.event["session_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(order(&s), ["critical", "current", "old-other", "new-other"]);
 
-        s.set("focus", "/a").unwrap();
+        s.set("focus", "project:2").unwrap();
         assert_eq!(order(&s), ["critical", "current"], "focus holds everything but critical items");
         assert_eq!(inbox(&s, 5000).unwrap().held, 2);
         assert_eq!(card(&s, "old-other", 5000).unwrap().unwrap().needs.len(), 1, "a card ignores focus");
-        assert_eq!(s.setting("focus").unwrap().as_deref(), Some("/a"));
+        assert_eq!(s.setting("focus").unwrap().as_deref(), Some("project:2"));
+        s.set("focus", "session:new-other").unwrap();
+        assert_eq!(order(&s), ["critical", "new-other"]);
+        crate::layout::shift(&s, &Key::Session("old-other".into()), "session:new-other").unwrap();
+        s.set("focus", "group:1").unwrap();
+        assert_eq!(order(&s), ["critical", "old-other", "new-other"]);
     }
 
     #[test]
@@ -798,9 +865,15 @@ mod tests {
         assert!(c.goal.unwrap().text.contains("red or blue"));
         assert_eq!(c.yours.shown.last().unwrap().text, "Answered: Red");
         assert!(!c.incomplete);
-        // After looking, nothing is new.
-        store.set_session(&id, "last_looked", 9_000_000).unwrap();
+        // Dismissing a question is not a review.
+        let clear = |kind: &str| store.exec("INSERT INTO cleared SELECT id, 9000000 FROM events WHERE kind = ?", &[&kind]).unwrap();
+        assert!(clear("question_asked") > 0);
+        assert_eq!(card(&store, &id, 9_100_000).unwrap().unwrap().last_reviewed, None);
+        // After reviewing, nothing is new.
+        assert!(clear("turn_end") > 0);
         let c = card(&store, &id, 9_100_000).unwrap().unwrap();
+        assert_eq!(c.last_reviewed, Some(9_000_000));
+        assert_eq!(timeline(&store, &id, &Filter::default()).unwrap().last_reviewed, Some(9_000_000));
         assert!(c.yours.shown.is_empty() && c.actions == 0);
         assert!(c.goal.is_some(), "the goal stays");
     }
@@ -852,17 +925,6 @@ mod tests {
     }
 
     #[test]
-    fn projects_are_numbered_until_named() {
-        let mut s = Store::memory();
-        waiting(&mut s, "a", "/first", "ls", 1000);
-        waiting(&mut s, "b", "/second", "ls", 2000);
-        s.exec("UPDATE projects SET name = 'Shop' WHERE path LIKE '%second'", &[]).unwrap();
-        waiting(&mut s, "c", "/first", "ls", 3000);
-        let names: Vec<_> = projects(&s).unwrap().iter().map(|p| p["name"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(names, ["Project 1", "Shop"]);
-    }
-
-    #[test]
     fn stats_use_calendar_days() {
         let mut s = Store::memory();
         let midnight = 10 * DAY;
@@ -870,6 +932,9 @@ mod tests {
             waiting(&mut s, session, cwd, "ls", ts);
         }
         let v = stats(&s, midnight + 1000, midnight).unwrap();
+        crate::layout::shift(&s, &Key::Session("b".into()), "project:1").unwrap();
+        let merged = stats(&s, midnight + 1000, midnight).unwrap();
+        assert!(merged["days"].as_array().unwrap().iter().all(|d| d["project_switches"] == 0), "one project, so no switches");
         assert_eq!(v["recording_for_days"], 2);
         assert_eq!(v["days"], json!([{"days_ago": 2, "prompts": 1, "project_switches": 0}, {"days_ago": 1, "prompts": 1, "project_switches": 1}, {"days_ago": 0, "prompts": 1, "project_switches": 1}]));
     }

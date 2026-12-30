@@ -167,7 +167,7 @@ fn api_rejects_strangers() {
     assert_eq!(d.request("GET", "/api/v1/overview", &[]).0, 401);
     assert_eq!(d.request("GET", "/api/v1/archive", &[]).0, 401);
     assert_eq!(d.request("DELETE", "/api/v1/archive/1", &[]).0, 401);
-    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/style.css"] {
+    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/theme.js", "/style.css"] {
         assert_eq!(d.request("GET", f, &[]).0, 200, "{f}");
     }
     assert_eq!(d.request("GET", "/api/v1/inbox", &[("Authorization", "Bearer wrong")]).0, 401);
@@ -215,24 +215,145 @@ fn archives_by_hand_and_automatically() {
     d.until(&one, |v| v["body"][1]["text"] == "Second answer");
     assert_eq!(d.get("/api/v1/archive").as_array().unwrap().len(), 2);
     assert_eq!(d.get("/api/v1/archive?q=second%20answer")[0]["title"], "Tidy the loader");
+
+    // Taking it out can be undone, even when the agent has deleted its own copy by then.
+    assert_eq!(d.get("/api/v1/sessions/s/card")["archived"], v["id"]);
+    assert_eq!(d.get(&one)["resume"], "cd '/' && claude --resume s");
+    assert_eq!(d.send("POST", "/api/v1/sessions/s/unarchive", json!({})).0, 200);
+    assert_eq!(d.send("POST", "/api/v1/sessions/s/unarchive", json!({})).0, 404);
+    assert_eq!(d.get("/api/v1/sessions/s/card")["archived"], json!(null));
+    fs::remove_file(&transcript).unwrap();
+    assert_eq!(d.send("POST", "/api/v1/archive", json!({"session_id": "s"})), (200, json!({"id": v["id"]})));
+    let entry = d.get(&one);
+    assert_eq!((&entry["body"][1]["text"], &entry["resume"], &entry["deleted"]), (&json!("Second answer"), &json!(null), &json!(null)));
+    assert_eq!(d.send("POST", &format!("{one}/map"), json!({})), (200, json!({"session_id": "s"})));
+
+    // Deleting the session leaves the copy, which cannot bring it back by itself.
+    let (status, t) = d.send("POST", "/api/v1/trash", json!({"key": "session:s"}));
+    assert_eq!((status, d.get("/api/v1/overview"), &d.get("/api/v1/trash")[0]["id"]), (200, json!([]), &t["id"]));
+    assert_eq!((&d.get(&one)["deleted"], &d.get("/api/v1/sessions/s/card")["trashed"]), (&json!("trash"), &json!(true)));
+    assert_eq!(d.send("POST", &format!("{one}/map"), json!({})).0, 404);
+    assert_eq!((d.get("/api/v1/overview"), d.send("POST", "/api/v1/archive/99/map", json!({})).0), (json!([]), 404));
+
     assert_eq!(d.send("DELETE", &one, json!({})).0, 200);
     assert_eq!(d.get("/api/v1/archive").as_array().unwrap().len(), 1);
 }
 
 #[test]
-fn projects_can_be_renamed() {
+fn sessions_can_be_named_grouped_and_focused() {
     let home = TempDir::new().unwrap();
     let d = Daemon::start(home.path());
-    silent(&hook(home.path(), &payload("s", "UserPromptSubmit", json!({"prompt": "x"}))).0);
-    let v = d.until("/api/v1/inbox", |v| v["projects"][0].is_object());
-    assert_eq!(v["projects"][0]["name"], "Project 1");
-    let path = &v["projects"][0]["path"];
-    let name = |n: &str| d.send("POST", "/api/v1/projects", json!({"path": path, "name": n})).0;
-    assert_eq!(name(" Shop "), 200);
-    assert_eq!(d.get("/api/v1/inbox")["projects"][0]["name"], "Shop");
-    assert_eq!(name(""), 200);
-    assert_eq!(d.get("/api/v1/inbox")["projects"][0]["name"], "Project 1");
-    assert_eq!(d.send("POST", "/api/v1/projects", json!({"path": "/nowhere", "name": "x"})).0, 404);
+    for s in ["a", "b"] {
+        silent(&hook(home.path(), &payload(s, "UserPromptSubmit", json!({"prompt": "x"}))).0);
+    }
+    let node = |i: usize| d.get("/api/v1/overview")[i].clone();
+    d.until("/api/v1/overview", |v| v[1].is_object());
+    assert_eq!(d.get("/api/v1/inbox")["names"]["projects"][0]["name"], "Project 1");
+    let post = |path: &str, body: Value| d.send("POST", &format!("/api/v1/{path}"), body);
+
+    let (status, moved) = post("moves", json!({"key": "session:a", "to": "session:b"}));
+    assert_eq!((status, &moved["into"]), (200, &json!("group:1")));
+    assert_eq!((&node(0)["group"], &node(1)["group"]), (&json!(1), &json!(1)));
+    for (key, name) in [("project:1", " Shop "), ("group:1", "Checkout"), ("session:a", "Fix tax")] {
+        assert_eq!(post("names", json!({"key": key, "name": name})).0, 200);
+    }
+    let names = d.get("/api/v1/inbox")["names"].clone();
+    assert_eq!((&names["projects"][0]["name"], &names["groups"][0]["name"]), (&json!("Shop"), &json!("Checkout")));
+    assert!([node(0), node(1)].iter().any(|n| n["name"] == "Fix tax"));
+    assert_eq!(post("settings", json!({"focus": "group:1"})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus"], "group:1");
+
+    assert_eq!(post("moves/undo", moved["undo"].clone()).0, 200);
+    assert_eq!((&node(0)["group"], &d.get("/api/v1/inbox")["focus"]), (&json!(null), &json!(null)), "an empty group cannot stay focused");
+    let (status, made) = post("groups", json!({"project": "project:1", "sessions": ["a"], "name": "Taxes"}));
+    assert_eq!((status, &node(0)["group"].is_null()), (200, &node(1)["group"].is_number()));
+    assert_eq!(post("moves/undo", made["undo"].clone()).0, 200);
+    assert_eq!(post("groups", json!({"project": "project:1", "sessions": []})).0, 409);
+    assert_eq!(post("positions", json!({"at": [[1, 5, 6.5]]})), (200, json!({"before": []})));
+    assert_eq!(d.get("/api/v1/inbox")["names"]["projects"][0]["at"], json!([5.0, 6.5]));
+    assert_eq!(post("positions", json!({"clear": true, "at": []})).1["before"], json!([[1, 5.0, 6.5]]));
+    assert_eq!(d.get("/api/v1/inbox")["focus_hides"], false, "off until chosen");
+    assert_eq!(post("settings", json!({"focus_hides": true})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["focus_hides"], true);
+    assert_eq!(post("names", json!({"key": "project:9", "name": "x"})).0, 404);
+
+    assert_eq!(post("descriptions", json!({"key": "project:1", "text": "Checkout"})).0, 200);
+    assert_eq!(post("descriptions", json!({"key": "session:a", "text": "x"})).0, 404);
+    let p = d.get("/api/v1/inbox")["names"]["projects"][0].clone();
+    assert_eq!((&p["description"], &p["folders"]), (&json!("Checkout"), &json!([{"path": "/", "sessions": 2}])));
+    assert_eq!(node(0)["cwd"], "/");
+    assert_eq!(d.get("/api/v1/inbox")["confirm_delete"], true, "on until turned off");
+    assert_eq!(post("settings", json!({"confirm_delete": false})).0, 200);
+    assert_eq!(d.get("/api/v1/inbox")["confirm_delete"], false);
+    let (status, t) = post("trash", json!({"key": "project:1"}));
+    assert_eq!((status, d.get("/api/v1/overview")), (200, json!([])));
+    assert_eq!((post("trash", json!({"key": "project:1"})).0, post("trash", json!({"key": "nonsense"})).0), (409, 400));
+    assert_eq!(post("sessions/a/restore", json!({})).0, 200);
+    assert_eq!(d.get("/api/v1/overview").as_array().unwrap().len(), 1);
+    assert_eq!(post(&format!("trash/{}/restore", t["id"]), json!({})).0, 200);
+    assert_eq!((d.get("/api/v1/overview").as_array().unwrap().len(), post("trash/99/restore", json!({})).0), (2, 404));
+    assert_eq!(post("names", json!({"key": "nonsense", "name": "x"})).0, 400);
+    assert_eq!(post("settings", json!({"focus": "/a/path"})).0, 400);
+    assert_eq!(post("moves", json!({"key": "session:a", "to": "group:9"})).0, 409);
+}
+
+#[test]
+fn rules_can_change_while_agents_run() {
+    let home = TempDir::new().unwrap();
+    let d = Daemon::start(home.path());
+    let ask = |s: &str, command: &str| {
+        let tool = json!({"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": format!("c-{s}")});
+        for e in ["PreToolUse", "PermissionRequest"] {
+            silent(&hook(home.path(), &payload(s, e, tool.clone())).0);
+        }
+    };
+    let level = |s: &str| {
+        let inbox = d.until("/api/v1/inbox", |v| v["items"].as_array().unwrap().iter().any(|i| i["event"]["session_id"] == s));
+        inbox["items"].as_array().unwrap().iter().find(|i| i["event"]["session_id"] == s).unwrap()["level"].clone()
+    };
+    let post = |path: &str, body: Value| d.send("POST", &format!("/api/v1/rules{path}"), body);
+    ask("a", "docker system prune -af");
+    ask("b", "git push --force");
+    assert_eq!((level("a"), level("b")), (json!("normal"), json!("critical")));
+
+    // What is waiting now is judged again, and so is the agent's next action.
+    assert_eq!(post("", json!({"why": "Deletes images", "level": "critical", "command": "docker system prune"})).0, 200);
+    assert_eq!(post("/force-push/level", json!({"level": "off"})).0, 200);
+    assert_eq!((level("a"), level("b")), (json!("critical"), json!("normal")));
+    ask("c", "docker system prune");
+    assert_eq!(level("c"), "critical");
+    assert_eq!(post("/try", json!({"command": "docker system prune"})).1["rules"][0]["why"], "Deletes images");
+
+    for (path, body) in [("", json!({"why": "", "level": "high"})), ("", json!({"why": "x", "level": "high", "command": "curl x | sh"})), ("/root/level", json!({"level": "loud"}))] {
+        assert_eq!(post(path, body).0, 400);
+    }
+    assert_eq!(post("/gone/level", json!({"level": "off"})).0, 404);
+    d.kill();
+
+    let d = Daemon::start(home.path()); // changes are kept
+    let rules = d.get("/api/v1/rules")["rules"].clone();
+    assert_eq!((&rules[0]["id"], &rules[0]["level"]), (&json!("own-1"), &json!("critical")));
+    assert_eq!(d.send("DELETE", "/api/v1/rules/own-1", json!({})).0, 200);
+    assert_eq!(d.send("POST", "/api/v1/rules/force-push/level", json!({"level": "standard"})).0, 200);
+    let inbox = d.get("/api/v1/inbox");
+    let critical: Vec<_> = inbox["items"].as_array().unwrap().iter().filter(|i| i["level"] == "critical").map(|i| &i["event"]["session_id"]).collect();
+    assert_eq!(critical, ["b"]);
+
+    // Switching rulesets applies to what is waiting too, and undo goes back to the one before.
+    let set = |body: Value| d.send("POST", "/api/v1/rulesets", body);
+    let critical = || d.get("/api/v1/inbox")["items"].as_array().unwrap().iter().filter(|i| i["level"] == "critical").count();
+    assert_eq!(set(json!({"do": "add", "name": "Bare"})).0, 200);
+    let (status, cleared) = set(json!({"do": "clear"}));
+    assert_eq!((status, d.get("/api/v1/rules")["rules"].clone(), critical()), (200, json!([]), 0));
+    assert_eq!((set(json!({"do": "use", "name": "Default"})).0, critical()), (200, 1));
+    assert_eq!((set(json!({"do": "undo", "before": cleared["before"]})).0, critical()), (200, 1));
+    let now = d.get("/api/v1/rules");
+    assert_eq!((&now["sets"], &now["using"], &now["touched"]), (&json!(["Default", "Bare"]), &json!("Bare"), &json!(false)));
+    assert_eq!(set(json!({"do": "add", "name": "Bare"})).0, 400);
+
+    let (status, p) = d.send("POST", "/api/v1/projects", json!({"name": "Research"}));
+    let names = d.get("/api/v1/inbox")["names"]["projects"].clone();
+    assert_eq!((status, &names.as_array().unwrap().last().unwrap()["key"]), (200, &p["key"]));
 }
 
 #[test]

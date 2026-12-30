@@ -48,10 +48,14 @@ const PATHS = {
   note: "M5 4h14v10l-6 6H5zM19 14h-6v6",
   archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  drop: "M12 3.5s6 6 6 10.5a6 6 0 0 1-12 0c0-4.5 6-10.5 6-10.5",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   list: "M9 6h11M9 12h11M9 18h11M4.5 6v.01M4.5 12v.01M4.5 18v.01",
   line: "M3 12h4M11 12h2M17 12h4M9 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4M15 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  folder: "M3 6h6l2 2h10v11H3z",
+  undo: "M9 6L4 11l5 5M4 11h10a6 6 0 0 1 6 6v1",
+  move: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3",
   refresh: "M19 12a7 7 0 1 1-2-5M19 4v4h-4",
   filter: "M4 6h16M7 12h10M10 18h4",
 };
@@ -64,6 +68,8 @@ export function icon(name, className = "") {
   const p = document.createElementNS(ns, "path");
   p.setAttribute("d", PATHS[name] || PATHS.dot);
   svg.append(p);
+  // Redraws replace every icon, so one that spins picks up where the clock says it should be.
+  if (name === "spark") svg.style.animationDelay = `-${Date.now() % 5000}ms`;
   return svg;
 }
 
@@ -88,12 +94,70 @@ export async function api(path, body, method = body === undefined ? "GET" : "POS
   return v;
 }
 
+// Everything the user can name, focus or move has a key: "project:1", "group:2" or "session:abc".
 const names = new Map();
-export function setNames(projects) { for (const p of projects) names.set(p.path, p); }
-export const folder = (path) => (path || "").split("/").filter(Boolean).pop() || path || "unknown folder";
-/** What the user calls a project: their own name for it, or "Project N". */
-export const name = (path) => names.get(path)?.name || folder(path);
-export const renamed = (path) => !!names.get(path)?.renamed;
+export function setNames({ projects, groups }) {
+  names.clear();
+  for (const x of [...projects, ...groups]) names.set(x.key, x);
+}
+/** Where the user put a project on the map, or null if it is arranged automatically. */
+export const position = (key) => names.get(key)?.at || null;
+export const anyPlaced = () => [...names.values()].some((x) => x.at);
+export const known = (key) => names.has(key);
+/** The user's name for a project or group, or "Project N". */
+export const name = (key) => names.get(key)?.name || "No project";
+/** A project the user made, which stays while it is empty. */
+export const kept = (key) => !!names.get(key)?.kept;
+export const renamed = (key) => !!names.get(key)?.renamed;
+/** Every folder its sessions were started in, with how many: { path, sessions }. */
+export const folders = (key) => names.get(key)?.folders || [];
+/** A project's folders in a few characters: the name of the only one, if it says more than the project's name, or a count. */
+export const folder = (key) => {
+  if (kindOf(key) === "group") return "";
+  const all = folders(key);
+  if (all.length > 1) return `${all.length} folders`;
+  const f = (all[0]?.path || "").split("/").filter(Boolean).pop() || "";
+  return f === name(key) ? "" : f;
+};
+/** The user's tint for a project or group, or null. A session has its own in `color`. */
+export const colorOf = (key) => names.get(key)?.color || null;
+export const description = (key) => names.get(key)?.description || "";
+/** How many sessions it has, the older ones included. */
+export const size = (key) => names.get(key)?.sessions || 0;
+/** What to say about a session on hover: the full request if `shown` cuts it short, and where it was started. */
+export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.goal, n.cwd && `Started in ${n.cwd}`].filter(Boolean).join("\n\n");
+export const kindOf = (key) => key.split(":")[0];
+export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: "project:" + n.project });
+export const inside = (key, n) => Object.values(keysOf(n)).includes(key);
+/** A session's name: the user's own, or the start of its first prompt. */
+export const label = (n, max = 80) => n.name || brief(n.goal, max) || "New session";
+export const placeUrl = (key) => `#/${kindOf(key)[0]}/${key.split(":")[1]}`;
+
+/** Swaps an element for a text box until the user is done. */
+export function renameIn(el, key, value, fallback, done) {
+  let over = false;
+  const close = async (save) => {
+    if (over) return;
+    over = true;
+    const text = input.value.trim();
+    input.replaceWith(el);
+    if (save && text !== value) await api("/names", { key, name: text }).catch(() => {});
+    done();
+  };
+  const input = h("input", { className: "rename", value, placeholder: fallback, maxLength: 60, "aria-label": `New name for this ${kindOf(key)}`, onblur: () => close(true),
+    onkeydown: (e) => { if (e.key === "Enter") close(true); else if (e.key === "Escape") close(false); else return; e.stopPropagation(); } });
+  el.replaceWith(input);
+  input.focus();
+  input.select();
+}
+export function renameButton(key, start) {
+  return h("button", { className: "icon-btn", title: `Rename this ${kindOf(key)}. Leave it empty to go back to the default name`, "aria-label": `Rename this ${kindOf(key)}`, onclick: start }, icon("pencil"));
+}
+export function focusButton(key, focus, set) {
+  const on = focus === key;
+  return h("button", { className: "icon-btn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? "Stop focusing" : `Focus on this ${kindOf(key)}. Everything else is held back, except critical approvals`, "aria-label": `Focus on this ${kindOf(key)}`, onclick: () => set({ focus: on ? "" : key }) }, icon("target"));
+}
+
 export const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export function ago(ts) {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -173,7 +237,7 @@ export function headline(item) {
   if (item.kind === "approval") return e.risk.rules[0]?.why || { "Asked to run": "Wants to run a command", "Asked to edit": "Wants to edit a file", "Asked to write": "Wants to write a file" }[describe(e).verb] || "Wants to use " + (e.detail.tool || "a tool");
   if (item.kind === "question") return e.summary;
   if (item.kind === "failure") return "Stopped on an error";
-  return brief(item.goal, 110) || "Finished its work";
+  return item.name || brief(item.goal, 110) || "Finished its work";
 }
 
 export const sessionUrl = (id, view = "", query) => {
@@ -183,7 +247,7 @@ export const sessionUrl = (id, view = "", query) => {
 export function route() {
   const [path, query] = location.hash.replace(/^#/, "").split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
-  return { parts, query: new URLSearchParams(query || ""), session: parts[0] === "s" ? parts[1] : null, view: parts[2] || "" };
+  return { parts, query: new URLSearchParams(query || ""), session: parts[0] === "s" ? parts[1] : null, place: { p: "project:", g: "group:" }[parts[0]] ? { p: "project:", g: "group:" }[parts[0]] + parts[1] : null, view: parts[2] || "" };
 }
 export const go = (hash) => { location.hash = hash; };
 
@@ -234,7 +298,7 @@ function aim(el, wait) {
   tipFor = el;
   tipTimer = setTimeout(() => (el.isConnected ? showTip(el) : hideTip()), wait);
 }
-addEventListener("pointerover", (e) => { if (e.pointerType !== "touch") aim(e.target.closest?.("[data-tip]"), 350); });
+addEventListener("pointerover", (e) => { if (e.pointerType !== "touch" && !e.buttons) aim(e.target.closest?.("[data-tip]"), 350); });
 addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
 addEventListener("focusin", (e) => { if (e.target.matches(":focus-visible")) aim(e.target.closest("[data-tip]"), 350); });
 for (const type of ["pointerdown", "focusout", "scroll", "wheel"]) addEventListener(type, hideTip, { capture: true, passive: true });

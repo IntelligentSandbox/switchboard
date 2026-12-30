@@ -1,6 +1,6 @@
 //! Raw payload -> redact -> store -> normalize -> link and score -> event log.
 use crate::adapter::{self, Harness, Item};
-use crate::event::{Actor, Category, Draft, Event, Kind, Level, Risk};
+use crate::event::{Actor, Category, Draft, Event, Kind, Level, Risk, ToolAction};
 use crate::risk::{self, Action, Place, Rules};
 use crate::store::{Extra, Store};
 use crate::redact;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub struct Ingest {
     adapters: Vec<Box<dyn Harness>>,
-    rules: Rules,
+    pub rules: Rules,
     home: PathBuf,
     /// cwd -> (worktree root, project)
     places: HashMap<String, (PathBuf, PathBuf)>,
@@ -83,6 +83,50 @@ impl Ingest {
         Ok(tx.commit()?)
     }
 
+    fn judge(&self, category: Category, a: &ToolAction, cwd: Option<&str>, root: &Path) -> (Category, Risk) {
+        let cwd = risk::resolve(Path::new(cwd.unwrap_or("/")));
+        let scratch = a.scratch.as_deref().map(|s| risk::resolve(Path::new(s)));
+        let action = Action {
+            command: a.command.as_deref(),
+            reads: a.reads.iter().map(String::as_str).collect(),
+            writes: a.writes.iter().map(String::as_str).collect(),
+            change: a.change.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+        };
+        self.rules.score(category, &action, &Place { cwd: &cwd, root, scratch: scratch.as_deref(), home: &self.home })
+    }
+
+    /// Scores what is still waiting for the user again, after the rules changed. Anything already decided keeps the
+    /// level it had at the time. Returns the requests that have become critical.
+    pub fn recheck(&mut self, store: &Store) -> Result<Vec<i64>> {
+        let mut critical = vec![];
+        for request in store.open_requests(None)?.into_iter().filter(|r| r.kind == Kind::ApprovalRequested) {
+            let mut same = store.events("tool_call_id = ? AND kind = 'tool_start'", &[&request.tool_call_id])?;
+            same.push(request);
+            for e in same {
+                let Some(raw) = store.raw(e.raw_ref)? else { continue };
+                let items = self.adapter(&e.harness)?.normalize(&serde_json::from_str(&raw)?);
+                let draft = items.into_iter().find_map(|i| match i {
+                    Item::Event(d) if d.kind == e.kind => Some(d),
+                    _ => None,
+                });
+                let Some(Draft { action: Some(a), cwd, category, .. }) = draft else { continue };
+                let root = match cwd.as_deref() {
+                    Some(c) => self.place(c).0,
+                    None => self.home.clone(),
+                };
+                let (_, risk) = self.judge(category, &a, cwd.as_deref(), &root);
+                if risk == e.risk {
+                    continue;
+                }
+                store.exec("INSERT INTO rechecked VALUES (?1, ?2) ON CONFLICT(event_id) DO UPDATE SET risk = ?2", &[&e.id, &serde_json::to_string(&risk)?])?;
+                if e.kind == Kind::ApprovalRequested && risk.level == Level::Critical && e.risk.level != Level::Critical {
+                    critical.push(e.id);
+                }
+            }
+        }
+        Ok(critical)
+    }
+
     fn event(&mut self, store: &Store, harness: &str, ts: i64, raw: i64, mut d: Draft, out: &mut Outcome) -> Result<()> {
         let session = d.session_id.clone();
         let (root, project) = match &d.cwd {
@@ -91,18 +135,7 @@ impl Ingest {
         };
         let mut risk = Risk::quiet();
         if let Some(a) = d.action.take() {
-            let cwd = risk::resolve(Path::new(d.cwd.as_deref().unwrap_or("/")));
-            let scratch = a.scratch.as_deref().map(|s| risk::resolve(Path::new(s)));
-            let refs = |v: &'_ [String]| v.to_vec();
-            let (reads, writes) = (refs(&a.reads), refs(&a.writes));
-            let action = Action {
-                command: a.command.as_deref(),
-                reads: reads.iter().map(String::as_str).collect(),
-                writes: writes.iter().map(String::as_str).collect(),
-                change: a.change.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
-            };
-            let place = Place { cwd: &cwd, root: &root, scratch: scratch.as_deref(), home: &self.home };
-            (d.category, risk) = self.rules.score(d.category, &action, &place);
+            (d.category, risk) = self.judge(d.category, &a, d.cwd.as_deref(), &root);
         }
 
         let mut ref_id = None;
@@ -169,6 +202,10 @@ impl Ingest {
             risk,
         };
         let id = store.add_event(&d, &x)?;
+        // Working in a deleted session again brings it back.
+        if d.kind == Kind::Prompt && d.actor == Actor::User {
+            crate::trash::take_out(store, &session)?;
+        }
         if critical {
             out.critical.push(id);
         }

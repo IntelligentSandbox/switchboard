@@ -14,7 +14,7 @@ Running agents on different tasks makes me the bottleneck. Every switch costs me
 
 ## Status
 
-Updated 2026-12-29. Tested on macOS with Claude Code 2.1.358.
+Updated 2026-12-30. Tested on macOS with Claude Code 2.1.358.
 
 | Milestone | Status |
 |---|---|
@@ -31,7 +31,7 @@ M1 in detail:
 - [x] Shim overhead under 20 ms p95 (measured: 3.7 ms)
 - [ ] Both success tests hold after a week of real use
 
-Added during M1, beyond the original plan: project names, the Archive, the line view of the timeline, and a Makefile.
+Added during M1, beyond the original plan: names and groups for sessions, the Archive, the line view of the timeline, and a Makefile.
 
 Not built yet from the sections below: labels, and filters by function. Not tested: Linux, real task lists in the State view.
 
@@ -75,14 +75,14 @@ Three separate interfaces, so a tool can implement any subset:
 
 ### Event model
 
-Append-only. Everything in the UI is derived from it.
+Append-only, except that a session's events are erased 30 days after I delete it (see Trash). Everything in the UI is derived from it.
 
     Event { id, host_id, harness, session_id, agent_id?, parent_agent_id?, turn_id?,
             tool_call_id?, ts, kind, actor, category, summary, risk, detail,
             cwd?, project?, ref_id?, raw_ref }
 
     detail: JSON the views need, such as the command, path or question
-    project: the main repository, shared by its worktrees
+    project: the main repository, shared by its worktrees. Where I moved the session is stored separately
     ref_id: the event this one completes, such as the request an answer belongs to
 
     actor: user | agent | subagent | system
@@ -102,17 +102,27 @@ Include `host_id` from day one, even though v1 is single-machine.
 
 Graphical first: a view shows shapes, states and counts, and text waits one click away. Anything unfamiliar explains itself on hover.
 
-1. **Map (home).** A frame per project, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
+1. **Map (home).** A frame per project, groups inside it, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
 2. **Next up.** One item at a time above the map, with a count of the rest and the full list one click away. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
 3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
 4. **Current state.** What the agent is likely working from now (see Agent state).
-5. **Archive.** Saved conversations and notes (see Archive).
+5. **Archive** and **Trash**, each on its own page (see below).
 6. **Changes** (M3). Entity-level diff, with the line diff one click away.
 7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
 
-**Project names.** A project is identified by its path and shown as "Project N" until I rename it, with the folder name beside it.
+**Arranging.** Sessions sit in projects, optionally inside a group. There are only these two levels.
+
+- A session starts in the project of its folder, shown as "Project N" with the folder name beside it, or a count if its sessions come from several folders. Folders belong to sessions: hovering over a session shows where it was started, and a project's panel lists every folder inside it. Moving a session never changes the event log; its place is stored separately and applied on read.
+- Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, a session or group into a project, or onto empty space for a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
+- Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
+- Projects are arranged automatically until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
+- Projects and groups can have a description, shown on hover.
+- Projects, groups and sessions can each have a tint from a small palette. It only colours backgrounds, so status keeps its borders, icons and labels, and it has no red, orange or yellow, which mean that something needs me.
+- Projects, groups and sessions can each be renamed, focused and deleted, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
+- New sessions always start in their folder's project, even if I moved the earlier ones.
+- Switches are counted between my projects, so two folders in one project are not a switch.
 
 ### Re-entry card
 
@@ -120,7 +130,7 @@ Every session opens on this card, not on the timeline. It must fit without scrol
 
 - **Goal:** my original prompt for the task, in my words
 - **My note:** optional one-liner I left when switching away ("check the retry logic next")
-- **Since you last looked:** functions changed, decisions, failures
+- **Since you last reviewed:** functions changed, decisions, failures
 - **Needs from you:** the one question or decision, with its risk
 
 The card is the entry point, not the limit. Depth is always one step away:
@@ -128,10 +138,10 @@ The card is the entry point, not the limit. Depth is always one step away:
     card -> timeline -> single event (full command, output, diff) -> raw payload
 
 - Every line on the card links to the exact timeline events behind it, with surrounding context.
-- One key toggles card and timeline. The timeline opens at "since you last looked", with earlier history above it.
+- One key toggles card and timeline. The timeline opens at "since you last reviewed", with earlier history above it.
 - Going back returns to the same card and scroll position, so digging in never loses my place.
 
-"Last looked" is tracked per session. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
+"Last reviewed" is when I last marked the session reviewed. Opening it, or dismissing a request, does not count. The agent's last message is cut short on the card and opens in place. Everything comes from the event log and quotes the agent where relevant; no LLM summary in v1.
 
 ### Interruptions
 
@@ -142,7 +152,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 | Never notified, waits in the inbox | finished work, progress |
 
 - Notifications are off until I turn them on, separately for critical approvals and for breaks.
-- A break is when I finish the current item, or a timer I set (default 25 minutes). "Focus on this project" holds everything else except critical items.
+- A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on a project, group or session holds everything else except critical items. The map fades what is held, or hides it if I choose that in Settings.
 - A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
 - Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
 
@@ -178,6 +188,12 @@ Also:
 
 Deterministic rules in a TOML file. No LLM scoring in v1. Every flag shows the rule that fired.
 
+I can change them on a Rules page: set a rule's level, turn it off, or add simple ones of my own (a command, or files). These changes are stored apart from the file and applied on top, so the built-in rules can still improve with updates.
+
+The changes belong to a named **ruleset**. One is in use at a time, for all sessions, and editing the rules edits that one. A new ruleset starts as a copy of the current one. Built-in rules can be deleted from a ruleset, one by one or all at once, and reloading brings them back as they were without touching my own. All of this can be undone.
+
+Agents never hold the rules; the daemon scores each action as it arrives. So a change applies to every running session's next action. Requests still waiting for me are scored again, and one that becomes critical notifies me. Everything else keeps the level it had, because events never change.
+
 | Level | Examples |
 |---|---|
 | Critical | recursive delete outside the worktree, force push, `curl \| sh`, reading credential files, production deploy or database commands |
@@ -202,15 +218,28 @@ Unparseable shell is High, not Normal. The rules see the command, not what a scr
 
 ## Archive
 
-A place to keep conversations and context, because harnesses delete old transcripts.
+A place to keep sessions and context, because harnesses delete old transcripts.
 
-- **What I can add:** any session's conversation, with one button, or a note of my own (pasted text, decisions, context from elsewhere).
-- **Save all conversations** is a setting, off by default. When on, each conversation is saved from then on and updated after every turn.
+- **What I can add:** what was said in any session, with one button, or a note of my own (pasted text, decisions, context from elsewhere).
+- **Save all sessions** is a setting, off by default. When on, each session is saved from then on and updated after every turn.
 - **What is saved:** my words, the agent's words, compaction summaries and one line per action. Not tool output or hidden reasoning. Secrets are redacted first.
 - The adapter reads the harness's transcript, because the event log misses anything said while the daemon was down.
-- One entry per conversation. Saving again updates it and keeps a title I changed.
-- Deleting an entry removes its contents, and automatic saving does not bring it back. The event log is separate and stays.
+- One entry per session. Saving again updates it and keeps a title I changed.
+- The archive button in a session's panel saves it or takes it out. Taking it out can be undone for 30 days, because it may be the only copy left.
+- Deleting an entry on the Archive page removes its contents for good. Automatic saving does not bring either back. The event log is separate and stays.
+- "Show on the map" goes to a saved session on the map and keeps it there until I delete it. It does not need the harness's own session, since the map is drawn from the event log.
+- If the session itself was deleted, the entry is only something to read: it cannot go on the map or be updated. While the session is in the Trash, it can be restored from there.
+- An entry says whether the harness still has the session, and if so offers the command to resume it.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
+
+## Trash
+
+Deleting a project, group or session hides its sessions. It never touches the harness's own session or a copy in the Archive.
+
+- A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
+- One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
+- After 30 days the events, raw payloads, names and notes are erased.
+- Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 
 ## Context handoff
 

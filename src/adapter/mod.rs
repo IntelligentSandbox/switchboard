@@ -54,6 +54,8 @@ pub trait Harness: Send + Sync {
     fn transcript_path<'a>(&self, payload: &'a Value) -> Option<&'a str>;
     /// The whole conversation, without tool output or hidden reasoning.
     fn conversation(&self, text: &str) -> Vec<Message>;
+    /// The command that continues a session, run in the folder it was started in.
+    fn resume(&self, session: &str) -> String;
 }
 
 pub fn all() -> Vec<Box<dyn Harness>> {

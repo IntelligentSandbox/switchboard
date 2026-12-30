@@ -9,10 +9,10 @@ function shape(tag, attrs) {
   return el;
 }
 
-/** Longer pauses take more room, but only up to a point, so a lunch break does not push everything off screen. */
-const step = (ms) => (ms > LONG ? 104 : 34 + Math.min(34, 8 * Math.log2(1 + ms / 2000)));
+/** Steps can overlap, which makes the pause negative. Longer pauses take more room, but only up to a point, so a lunch break does not push everything off screen. */
+const step = (ms) => (ms <= 0 ? 34 : ms > LONG ? 104 : 34 + Math.min(34, 8 * Math.log2(1 + ms / 2000)));
 
-export function drawLine(turns, { key, picked, pick, lastLooked }) {
+export function drawLine(turns, { key, picked, pick, lastReviewed }) {
   // ---- place every row ----
   const dots = [];
   const bands = [];
@@ -77,8 +77,8 @@ export function drawLine(turns, { key, picked, pick, lastLooked }) {
     labelled = d.x;
   }
   for (const g of gaps) els.push(h("span", { className: "gap", title: "Nothing happened here", style: at((g.from + g.to) / 2, MAIN - 24) }, ago(Date.now() - g.ms)));
-  const fresh = lastLooked ? dots.findIndex((d) => d.ts > lastLooked) : -1;
-  if (fresh > 0) els.push(h("div", { className: "looked", style: at((dots[fresh - 1].x + dots[fresh].x) / 2, TOP - 6, { height: bottom - TOP + "px" }), title: "Everything to the right is new since you last looked" }));
+  const fresh = lastReviewed ? dots.findIndex((d) => d.ts > lastReviewed) : -1;
+  if (fresh > 0) els.push(h("div", { className: "looked", style: at((dots[fresh - 1].x + dots[fresh].x) / 2, TOP - 6, { height: bottom - TOP + "px" }), title: "Everything to the right is new since you last reviewed" }));
   els.push(...dots.map((d) => {
     const { row, e, k } = d;
     const failed = row.end?.kind === "tool_error" || (e.kind === "turn_end" && e.detail.outcome === "failed");
