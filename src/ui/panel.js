@@ -1,6 +1,7 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
 import { DID, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
 import { drawLine } from "./line.js";
+import { formatting, words } from "./markdown.js";
 
 const panel = document.getElementById("panel");
 const enc = encodeURIComponent;
@@ -24,13 +25,15 @@ const rules = (risk) => risk.rules.map((r) => h("p", { className: "small" }, r.w
 function said(key, text, caption) {
   const all = open.has(key);
   const toggle = () => { all ? open.delete(key) : open.add(key); context.refresh(); };
-  return h("figure", { className: "say" }, h("blockquote", { className: all ? "" : "clamp" }, text), h("figcaption", {}, h("button", { className: "expand", "aria-expanded": String(all), onclick: toggle }, all ? "Show less" : "Show all"), caption));
+  return h("figure", { className: "say" }, h("blockquote", { className: all ? "" : "clamp" }, words(text)), h("figcaption", {}, h("button", { className: "expand", "aria-expanded": String(all), onclick: toggle }, all ? "Show less" : "Show all"), caption));
 }
 /** Drops "Show all" where everything already fits. */
 function trim() {
   for (const f of panel.querySelectorAll(".say")) {
     const q = f.querySelector(".clamp");
-    if (q && q.scrollHeight <= q.clientHeight + 1) f.querySelector(".expand").remove();
+    if (!q || q.scrollHeight > q.clientHeight + 1) continue;
+    f.querySelector(".expand").remove();
+    q.classList.remove("clamp");
   }
 }
 function stated(intent, id) {
@@ -114,9 +117,10 @@ function details(id, v) {
   const end = related.find((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
   const out = end?.detail || d;
   const show = (title, text, cls = "") => text && [h("h4", {}, title), h("pre", { className: cls }, text)];
+  const message = (title, text) => text && (formatting() ? [h("h4", {}, title), h("div", { className: "words" }, words(text))] : show(title, text));
   return h("div", { className: "detail" },
     e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
-    show("Command", d.command), !d.command && show("File", d.path), show("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
+    show("Command", d.command), !d.command && show("File", d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
     d.old != null && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
     d.inferred && h("p", { className: "dim small" }, "You answered in the terminal. Switchboard worked this out from what happened next."),
@@ -233,6 +237,7 @@ async function state(id) {
   const actions = Object.values(s.since.actions).reduce((a, b) => a + b, 0);
   const plan = s.plan?.items || [];
   const done = plan.filter((t) => t.status === "completed").length;
+  const long = (text) => (formatting() ? h("div", { className: "words" }, words(text || "")) : h("pre", {}, text));
   const layer = (key, ico, title, sub, body, warn) => h("div", { className: "layer" + (warn ? " warn" : "") }, h("span", { className: "tile calm" }, icon(ico)), fold(key + id, h("span", {}, h("strong", {}, title), h("span", { className: "dim small" }, sub)), body));
   return [
     h("section", { className: "gauge" },
@@ -241,13 +246,13 @@ async function state(id) {
         h("p", { className: "dim small" }, "What the agent is probably working from. Not its exact context: the system prompt, tool definitions and some messages are not visible here."))),
     h("div", { className: "layers" },
       s.base.kind === "summary"
-        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => [h("pre", {}, s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
+        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => [long(s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
             s.summary_changes && fold("diff" + id, "What changed from the previous summary", () => s.summary_changes.map((c) => h("pre", { className: c.sign === "+" ? "add" : "del" }, c.text || " ")))])
-        : layer("sum", "user", "Your first prompt", "nothing has been compacted yet", () => h("p", { className: "quote" }, s.base.text || "Not recorded")),
+        : layer("sum", "user", "Your first prompt", "nothing has been compacted yet", () => h("div", { className: "quote" }, words(s.base.text || "Not recorded"))),
       s.possibly_dropped.length > 0 && layer("drop", "alert", `${count(s.possibly_dropped.length, "instruction")} possibly dropped`, "from the summary", () => [h("ul", {}, s.possibly_dropped.map((d) => h("li", {}, link(d.event_id, d.text)))), h("p", { className: "dim small" }, "Found by comparing words, so check before relying on it.")], true),
       layer("ins", "book", s.instructions.length ? count(s.instructions.length, "instruction file") : "Instruction files", s.instructions.length ? "loaded" : "none recorded", () => s.instructions.length ? h("ul", { className: "lines" }, s.instructions.map((f) => h("li", { title: f.path }, link(f.event_id, f.path), f.before_compaction && h("span", { className: "dim small" }, " before the compaction")))) : h("p", { className: "dim" }, "None recorded")),
       layer("since", "clock", s.base.kind === "summary" ? "Since the compaction" : "Since then", `${count(s.since.prompts.length, "prompt")}, ${count(actions, "action")}, ${count(s.since.files.length, "file")} edited`, () => [did(s.since.actions), h("ul", { className: "lines" }, s.since.prompts.map((p) => h("li", {}, link(p.event_id, p.text))), s.since.files.map((f) => h("li", {}, h("code", {}, f))))]),
-      s.plan && layer("plan", "check", "Plan", plan.length ? `${done} of ${plan.length} done` : "", () => plan.length ? h("ul", { className: "tasks" }, plan.map((t) => h("li", { className: t.status }, icon(t.status === "completed" ? "check" : t.status === "in_progress" ? "spark" : "dot"), t.content || t.activeForm))) : h("pre", {}, s.plan.text))),
+      s.plan && layer("plan", "check", "Plan", plan.length ? `${done} of ${plan.length} done` : "", () => plan.length ? h("ul", { className: "tasks" }, plan.map((t) => h("li", { className: t.status }, icon(t.status === "completed" ? "check" : t.status === "in_progress" ? "spark" : "dot"), t.content || t.activeForm))) : long(s.plan.text))),
   ];
 }
 
@@ -380,7 +385,7 @@ export async function render({ session: id, place, view, query }, refresh) {
         close()),
       h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`), swatches(key, c.color),
-      long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("p", { className: "quote" }, goal), c.latest_ask && [h("h4", {}, "Latest ask"), h("p", { className: "quote" }, c.latest_ask.text)]]),
+      long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
     h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
   trim();

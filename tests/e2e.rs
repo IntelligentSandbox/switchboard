@@ -167,7 +167,7 @@ fn api_rejects_strangers() {
     assert_eq!(d.request("GET", "/api/v1/overview", &[]).0, 401);
     assert_eq!(d.request("GET", "/api/v1/archive", &[]).0, 401);
     assert_eq!(d.request("DELETE", "/api/v1/archive/1", &[]).0, 401);
-    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/theme.js", "/style.css"] {
+    for f in ["/", "/app.js", "/base.js", "/canvas.js", "/panel.js", "/pages.js", "/line.js", "/markdown.js", "/theme.js", "/style.css"] {
         assert_eq!(d.request("GET", f, &[]).0, 200, "{f}");
     }
     assert_eq!(d.request("GET", "/api/v1/inbox", &[("Authorization", "Bearer wrong")]).0, 401);

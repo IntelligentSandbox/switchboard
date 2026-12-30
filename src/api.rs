@@ -96,6 +96,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/pages.js", get(|| async { file(JS, ui!("pages.js")) }))
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
+        .route("/markdown.js", get(|| async { file(JS, ui!("markdown.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)

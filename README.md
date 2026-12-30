@@ -53,7 +53,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 - **Trash:** what you deleted in the last 30 days, ready to restore.
 - **Is it helping?** How often you switch projects, and how long you take to act.
 - **Rules:** what gets flagged as critical or high. Change a rule's level, turn it off, or add your own for a command (`docker system prune`) or files (`*.sql`, `migrations/`). Try a command to see what it would trigger, without running it. Keep several rulesets, for example a strict one and a bare one, and switch between them. Built-in rules can be deleted from a ruleset and reloaded later.
-- **Settings:** light or dark theme, notifications, breaks, whether focus fades or hides everything else, whether to ask before deleting, and saving every session automatically (off by default).
+- **Settings:** light or dark theme, whether messages are formatted (Markdown) or shown as written, notifications, breaks, whether focus fades or hides everything else, whether to ask before deleting, and saving every session automatically (off by default).
 
 Hover over anything unfamiliar for an explanation.
 

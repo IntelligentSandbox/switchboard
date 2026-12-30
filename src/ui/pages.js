@@ -1,5 +1,6 @@
 // Full pages shown over the map: Archive, Trash, Rules, Settings and "Is it helping?".
 import { ago, api, count, duration, fold, go, h, icon, kindOf, label, name, open, placeUrl, route, sessionUrl, since } from "./base.js";
+import { formatting, words } from "./markdown.js";
 
 const page = document.getElementById("page");
 let context = {}; // what app.js offers, such as refresh and set
@@ -27,7 +28,8 @@ function settings(box) {
   page.dataset.view = "settings";
   page.replaceChildren(h("div", { className: "sheet" }, h("h1", {}, "Settings"),
     h("section", { className: "rows" }, h("h2", {}, "Appearance"),
-      row("Theme", "System follows your computer's setting. Remembered in this browser.", h("div", { className: "seg", role: "group", "aria-label": "Theme" }, ["", "light", "dark"].map((t) => h("button", { "aria-pressed": String(t === (localStorage.getItem("theme") || "")), onclick: () => { t ? localStorage.setItem("theme", t) : localStorage.removeItem("theme"); window.applyTheme(); settings(box); } }, { "": "System", light: "Light", dark: "Dark" }[t]))))),
+      row("Theme", "System follows your computer's setting. Remembered in this browser.", h("div", { className: "seg", role: "group", "aria-label": "Theme" }, ["", "light", "dark"].map((t) => h("button", { "aria-pressed": String(t === (localStorage.getItem("theme") || "")), onclick: () => { t ? localStorage.setItem("theme", t) : localStorage.removeItem("theme"); window.applyTheme(); settings(box); } }, { "": "System", light: "Light", dark: "Dark" }[t])))),
+      row("Format messages", "Show headings, lists, tables and code in messages the way they are meant to look. When this is off, you see them exactly as they were written. Remembered in this browser.", toggle("format-messages", "Format messages", formatting(), () => { localStorage.setItem("markdown", formatting() ? "off" : "on"); settings(box); }))),
     h("section", { className: "rows" }, h("h2", {}, "Notifications"),
       row("Critical approvals", "Tell me at once when an agent wants to do something that is hard to undo. Needs a Switchboard tab open in this browser.", toggle("notify-critical", "Critical approvals", notify("notify_critical"), () => context.setNotify("notify_critical", !notify("notify_critical")))),
       row("Breaks", "Tell me when a break starts and something is waiting.", toggle("notify-breaks", "Breaks", notify("notify_breaks"), () => context.setNotify("notify_breaks", !notify("notify_breaks"))))),
@@ -336,8 +338,8 @@ function talk(e, rows) {
       while (rows[i + 1]?.role === "tool") i++;
       const run = rows.slice(from, i + 1);
       out.push(fold(`a${e.id}-${from}`, count(run.length, "action"), () => h("ul", { className: "lines" }, run.map((t) => h("li", { title: t.text.length > 90 ? t.text : "" }, h("code", {}, t.text))))));
-    } else if (m.role === "summary") out.push(fold(`a${e.id}-${i}`, "The session was compacted here. Read the summary", () => h("pre", {}, m.text)));
-    else out.push(h("div", { className: "msg " + m.role }, m.role !== "note" && rows[i - 1]?.role !== m.role && h("div", { className: "who" }, WHO[m.role]), h("p", { className: "quote" }, m.text)));
+    } else if (m.role === "summary") out.push(fold(`a${e.id}-${i}`, "The session was compacted here. Read the summary", () => (formatting() ? h("div", { className: "words" }, words(m.text)) : h("pre", {}, m.text))));
+    else out.push(h("div", { className: "msg " + m.role }, m.role !== "note" && rows[i - 1]?.role !== m.role && h("div", { className: "who" }, WHO[m.role]), h("div", { className: "quote" }, words(m.text))));
   }
   return out;
 }
