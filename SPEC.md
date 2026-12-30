@@ -281,7 +281,7 @@ Deleting a project, group or session hides its sessions. It never touches the ha
 
 - A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
 - One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
-- A session without activity for 7 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 7 days again.
+- A session without activity for 14 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 14 days again.
 - After 30 days in the Trash the events, raw payloads, names and notes are erased.
 - Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 

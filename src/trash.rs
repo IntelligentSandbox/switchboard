@@ -1,4 +1,4 @@
-//! Deleted sessions, alone or as a whole project or group, and those that were inactive for a week. They keep their place for 30 days, then their data is erased.
+//! Deleted sessions, alone or as a whole project or group, and those that were inactive for two weeks. They keep their place for 30 days, then their data is erased.
 use crate::layout::{self, Key, Layout};
 use crate::store::Store;
 use crate::views;
@@ -9,7 +9,7 @@ use serde::Serialize;
 const DAY: i64 = 86_400_000;
 pub const KEEP: i64 = 30 * DAY;
 /// How long a session can be inactive before it goes to the trash by itself.
-pub const INACTIVE: i64 = 7 * DAY;
+pub const INACTIVE: i64 = 14 * DAY;
 
 /// One deletion.
 #[derive(Debug, Serialize)]
@@ -55,7 +55,7 @@ pub fn put(store: &Store, key: &str, now: i64) -> Result<i64> {
     })
 }
 
-/// Moves each session that has been inactive for a week to the trash, as an entry of its own. Returns how many.
+/// Moves each session that has been inactive for two weeks to the trash, as an entry of its own. Returns how many.
 pub fn put_inactive(store: &Store, now: i64) -> Result<usize> {
     store.atomic(|| {
         let mut q = store.db.prepare_cached(
@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn a_week_without_activity_moves_a_session_here_until_it_is_active_again() {
+    fn two_weeks_without_activity_move_a_session_here_until_it_is_active_again() {
         let mut s = three(); // the last events of a, b and c are at 1003, 2003 and 3003
         s.set("focus", "session:a").unwrap();
         assert_eq!(put_inactive(&s, 1002 + INACTIVE).unwrap(), 0);
@@ -274,7 +274,7 @@ mod tests {
         let l = list(&s).unwrap();
         assert!(l.len() == 2 && l.iter().all(|e| e.auto && e.sessions.len() == 1), "each can be restored on its own");
 
-        // Restoring one starts its week again.
+        // Restoring one starts its two weeks again.
         let id = l.iter().find(|e| e.key == "session:a").unwrap().id;
         let back = 3 * DAY + INACTIVE;
         restore(&s, id, back).unwrap();

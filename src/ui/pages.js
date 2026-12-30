@@ -63,13 +63,13 @@ async function trash() {
     };
     return h("li", {}, h("span", { className: "tile calm" }, icon({ project: "grid", group: "layers", session: "agents" }[kind])),
       h("div", { className: "grow" }, h("strong", { title: one?.cwd && `Started in ${one.cwd}` }, one ? title(one) : name(e.key)),
-        h("div", { className: "dim small" }, [kind[0].toUpperCase() + kind.slice(1), !one && (e.sessions.length ? count(e.sessions.length, "session") : "empty"), e.auto ? `moved here ${since(e.deleted)}, after a week without activity` : `deleted ${since(e.deleted)}`, `erased in ${count(left, "day")}`].filter(Boolean).join(" · ")),
+        h("div", { className: "dim small" }, [kind[0].toUpperCase() + kind.slice(1), !one && (e.sessions.length ? count(e.sessions.length, "session") : "empty"), e.auto ? `moved here ${since(e.deleted)} for being inactive` : `deleted ${since(e.deleted)}`, `erased in ${count(left, "day")}`].filter(Boolean).join(" · ")),
         !one && e.sessions.length > 0 && fold("trash" + e.id, h("span", { className: "small" }, "What is in it"), () => h("ul", { className: "lines" }, e.sessions.map((s) => h("li", { title: s.cwd && `Started in ${s.cwd}` }, h("a", { href: sessionUrl(s.session_id) }, title(s))))))),
       h("button", { className: "with-icon", "aria-label": `Restore ${one ? title(one) : name(e.key)}`, onclick: restore }, icon("undo"), "Restore"));
   };
   page.dataset.view = "trash";
   page.replaceChildren(h("div", { className: "sheet" }, h("h1", {}, "Trash"),
-    h("p", { className: "dim" }, "What you delete stays here for 30 days. Sessions without any activity for 7 days move here too, and come back if they become active again. After 30 days here, everything Switchboard recorded about them is erased. Copies in the Archive and your agent's own sessions are kept."),
+    h("p", { className: "dim" }, "What you delete stays here for 30 days. Sessions without any activity for 14 days move here too, and come back if they become active again. After 30 days here, everything Switchboard recorded about them is erased. Copies in the Archive and your agent's own sessions are kept."),
     list.length ? h("ul", { className: "trash" }, list.map(entry)) : h("div", { className: "empty" }, h("span", { className: "tile calm big" }, icon("trash")), h("h2", {}, "The Trash is empty"))));
 }
 
@@ -324,7 +324,7 @@ function reader(e) {
       : h("div", { className: "row-actions" }, button("copy", "Copy", "Copy as Markdown, for example to paste into another agent", act(async () => { await navigator.clipboard.writeText(markdown(e)); context.toast("Copied as Markdown."); })), button("download", "Download", "Save as a Markdown file", download),
           live && (e.on_canvas
             ? button("hide", "Hide from canvas", "Take this session off the canvas and out of the sidebar. It comes back when something new happens in it, and “Show all” still lists it", act(async () => { await api(at + "/canvas", { show: false }); context.toast("Hidden from the canvas."); redraw(); }))
-            : button("eye", "Unhide from canvas", "Put this session back on the canvas and in the sidebar. It stays until you hide it, or until it goes to the Trash after 7 days without activity", act(async () => { await api(at + "/canvas", { show: true }); context.toast("Back on the canvas."); redraw(); }))),
+            : button("eye", "Unhide from canvas", "Put this session back on the canvas and in the sidebar. It stays until you hide it, or until it goes to the Trash after 14 days without activity", act(async () => { await api(at + "/canvas", { show: true }); context.toast("Back on the canvas."); redraw(); }))),
           live && button("refresh", "Update", "Save the session again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("trash", "Delete", "Remove this copy from the Archive", () => { deleting = true; redraw(); })),
     h("section", { className: "convo", "aria-labelledby": "convo-head" },
       h("header", {}, h("h2", { id: "convo-head" }, e.session_id ? "Conversation" : "Your note"), e.session_id && h("span", { className: "dim small" }, [count(e.messages, "message"), actions > 0 && count(actions, "action")].filter(Boolean).join(" · "))),
