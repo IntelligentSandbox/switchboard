@@ -286,9 +286,11 @@ const about = (it) => (it.kind === "approval" ? it.event.detail.command || it.ev
 const picked = (r) => (r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && $("queue").offsetWidth) ? box.items[skipped % (box.items.length || 1)] : undefined);
 
 async function openQueue(on) {
+  const used = document.activeElement?.matches(".queue-btn");
   queueOpen = on;
   localStorage.setItem("queue", on ? "open" : "");
   await draw(true);
+  if (used) document.querySelector(".queue-btn")?.focus({ preventScroll: true }); // so that pressing it again works from the keyboard too
   reveal(route());
 }
 
@@ -297,9 +299,11 @@ function queue(r) {
   const el = $("queue");
   const { items, held } = box;
   const on = onMap(r) && projects.length > 0;
-  $("queue-box").hidden = !on;
   el.hidden = !on || !queueOpen;
-  $("queue-box").replaceChildren(h("button", { title: `${queueOpen ? "Close" : "Open"} the queue: everything waiting for you, in order (q)`, "aria-label": `Queue, ${items.length} waiting for you`, "aria-expanded": String(queueOpen), onclick: () => openQueue(!queueOpen) }, icon("list"), items.length > 0 && h("b", {}, items.length)));
+  $("queue-box").hidden = !on || queueOpen;
+  // One button in one place: on the map while the queue is closed, and in the corner of the panel while it is open.
+  const button = h("button", { className: "queue-btn", title: queueOpen ? "Close (q)" : "Open the queue: everything waiting for you, in order (q)", "aria-label": `Queue, ${items.length} waiting for you`, "aria-expanded": String(queueOpen), onclick: () => openQueue(!queueOpen) }, icon("list"), items.length > 0 && h("b", {}, items.length));
+  $("queue-box").replaceChildren(el.hidden ? button : "");
   if (el.hidden) return el.replaceChildren();
   const now = picked(r);
   const row = (it) => {
@@ -311,7 +315,7 @@ function queue(r) {
   const scroll = el.querySelector("ol")?.scrollTop;
   const focused = [...el.querySelectorAll("a, button")].indexOf(document.activeElement);
   el.replaceChildren(...[
-    h("header", {}, h("h2", {}, "Queue"), h("span", { className: "dim" }, items.length || ""), h("span", { className: "grow" }), h("button", { className: "icon-btn", title: "Close the queue (q)", "aria-label": "Close the queue", onclick: () => openQueue(false) }, icon("x"))),
+    h("header", {}, button, h("h2", {}, "Queue")),
     box.focus.length > 0 && h("p", { className: "small dim" }, `Only ${focusNames().join(", ")}.${held ? ` ${count(held, "item")} held back.` : ""}`),
     box.to_review > box.review_limit && h("p", { className: "small dim" }, `${box.to_review} sessions are waiting for review. Clearing some first keeps this manageable.`),
     items.length ? h("ol", {}, items.map(row)) : h("div", { className: "none" }, h("span", { className: "tile done" }, icon("check")), h("strong", {}, "Nothing needs you"), box.working > 0 && h("span", { className: "dim small" }, `${count(box.working, "agent")} working`)),

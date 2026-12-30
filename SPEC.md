@@ -144,7 +144,7 @@ Graphical first: a view shows shapes, states and counts, and text waits one clic
 Messages are shown as formatted Markdown, or as written if I choose that in Settings. The formatter builds elements itself and never HTML, because messages are untrusted. Only web and mail links can be clicked.
 
 1. **Map (home).** A frame per project, groups inside it, a card per session, and its subagents wired underneath, each with its status. Cards keep their place when their state changes.
-2. **Next up.** One item at a time above the map, with a count of the rest. A box at the top left of the map shows the size of the queue and opens all of it in a panel on the left, which replaces the bar while it is open. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
+2. **Next up.** One item at a time above the map, with a count of the rest. A box at the top left of the map shows the size of the queue and opens all of it in a panel on the left, which replaces the bar while it is open. The box stays in the same place, as the corner of the panel, so the same click closes it. Items are approvals, questions, failures and finished work to review. Critical items come first, then the rest of the current project, then other projects by wait time.
 3. **Session.** Opens beside the map on the re-entry card. The timeline has two layouts over the same data and filters:
    - *List*, grouped by turn: my prompt -> stated intent -> actions -> code changes. Runs of reads and searches collapse into one row ("read 14 files").
    - *Line*, along time: me above, the agent in the middle, subagents branching off below, and time spent waiting for me marked.
