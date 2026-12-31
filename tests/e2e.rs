@@ -268,6 +268,8 @@ fn archives_by_hand_and_automatically() {
 fn sessions_can_be_named_grouped_and_focused() {
     let home = TempDir::new().unwrap();
     let d = Daemon::start(home.path());
+    assert_eq!(d.get("/api/v1/inbox")["auto_projects"], false, "off until chosen");
+    assert_eq!(d.send("POST", "/api/v1/settings", json!({"auto_projects": true})).0, 200);
     for s in ["a", "b"] {
         silent(&hook(home.path(), &payload(s, "UserPromptSubmit", json!({"prompt": "x"}))).0);
     }
@@ -294,9 +296,10 @@ fn sessions_can_be_named_grouped_and_focused() {
     assert_eq!((status, &node(0)["group"].is_null()), (200, &node(1)["group"].is_number()));
     assert_eq!(post("moves/undo", made["undo"].clone()).0, 200);
     assert_eq!(post("groups", json!({"project": "project:1", "sessions": []})).0, 409);
-    assert_eq!(post("positions", json!({"at": [[1, 5, 6.5]]})), (200, json!({"before": []})));
+    assert_eq!(post("positions", json!({"at": [["project:1", 5, 6.5], ["session:a", 1, 2]]})), (200, json!({"before": []})));
     assert_eq!(d.get("/api/v1/inbox")["names"]["projects"][0]["at"], json!([5.0, 6.5]));
-    assert_eq!(post("positions", json!({"clear": true, "at": []})).1["before"], json!([[1, 5.0, 6.5]]));
+    assert!([node(0), node(1)].iter().any(|n| n["session_id"] == "a" && n["at"] == json!([1.0, 2.0])));
+    assert_eq!(post("positions", json!({"clear": true, "at": []})).1["before"], json!([["project:1", 5.0, 6.5], ["session:a", 1.0, 2.0]]));
     assert_eq!(d.get("/api/v1/inbox")["focus_hides"], false, "off until chosen");
     assert_eq!(post("settings", json!({"focus_hides": true})).0, 200);
     assert_eq!(d.get("/api/v1/inbox")["focus_hides"], true);
@@ -305,7 +308,7 @@ fn sessions_can_be_named_grouped_and_focused() {
     assert_eq!(post("descriptions", json!({"key": "project:1", "text": "Checkout"})).0, 200);
     assert_eq!(post("descriptions", json!({"key": "session:a", "text": "x"})).0, 404);
     let p = d.get("/api/v1/inbox")["names"]["projects"][0].clone();
-    assert_eq!((&p["description"], &p["folders"]), (&json!("Checkout"), &json!([{"path": "/", "sessions": 2}])));
+    assert_eq!((&p["description"], &p["folders"]), (&json!("Checkout"), &json!([{"path": "/", "sessions": 2, "joins": 1}])));
     assert_eq!(node(0)["cwd"], "/");
     assert_eq!(d.get("/api/v1/inbox")["confirm_delete"], true, "on until turned off");
     assert_eq!(post("settings", json!({"confirm_delete": false})).0, 200);
@@ -323,6 +326,8 @@ fn sessions_can_be_named_grouped_and_focused() {
     assert_eq!(post("settings", json!({"focus": []})).0, 200);
     assert_eq!(d.get("/api/v1/inbox")["focus"], json!([]));
     assert_eq!(post("moves", json!({"key": "session:a", "to": "group:9"})).0, 409);
+    assert_eq!(post("moves", json!({"key": "session:a", "to": "unsorted"})).1["into"], "unsorted");
+    assert!([node(0), node(1)].iter().any(|n| n["session_id"] == "a" && n["project"].is_null()));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Deleted sessions, alone or as a whole project or group, and those that were inactive for two weeks. They keep their place for 30 days, then their data is erased.
-use crate::layout::{self, Key, Layout};
+use crate::layout::{self, Key};
 use crate::store::Store;
 use crate::views;
 use anyhow::{Result, bail};
@@ -171,20 +171,11 @@ fn erase(store: &Store, id: i64, key: &str) -> Result<()> {
         store.exec(&sql, &[&id])?;
     }
     layout::tidy(store, None)?;
-    // A deleted project loses its name and description too, unless something new has started in its folder.
+    // A deleted project loses its name, description and folders too, unless something new has started in it.
     if let Some(Key::Project(p)) = Key::parse(key) {
-        let layout = Layout::load(store)?;
-        let mut used = false;
-        for s in layout::all_sessions(store)? {
-            used |= layout.of(store, &s)?.project == Some(p);
-        }
-        if !used {
-            store.exec(
-                "DELETE FROM projects WHERE id = ? AND id NOT IN (SELECT project FROM session_groups)
-                 AND id NOT IN (SELECT project FROM sessions WHERE project IS NOT NULL)",
-                &[&p],
-            )?;
-        }
+        const UNUSED: &str = "NOT EXISTS (SELECT 1 FROM session_groups WHERE project = ?1) AND NOT EXISTS (SELECT 1 FROM sessions WHERE project = ?1)";
+        store.exec(&format!("DELETE FROM folders WHERE project = ?1 AND {UNUSED}"), &[&p])?;
+        store.exec(&format!("DELETE FROM projects WHERE id = ?1 AND {UNUSED}"), &[&p])?;
     }
     Ok(())
 }
@@ -230,7 +221,7 @@ mod tests {
         assert!(restore(&s, all, 8000).unwrap() && !restore(&s, all, 8000).unwrap());
         assert_eq!(map(&s, 8000), ["a", "c"]);
         restore(&s, one, 8000).unwrap();
-        let b = Layout::load(&s).unwrap().of(&s, "b").unwrap();
+        let b = layout::Layout::load(&s).unwrap().place("b");
         assert_eq!((b.project, b.group, count(&s, "trash")), (Some(1), Some(1), 0), "back in its group");
     }
 
@@ -287,7 +278,7 @@ mod tests {
             let mut ingest = crate::ingest::Ingest::new(crate::risk::Rules::parse(crate::risk::DEFAULT_RULES).unwrap(), "/home/user".into());
             ingest.payload(s, "claude-code", 20 * DAY, json!({"hook_event_name": event, "session_id": id, "cwd": "/one", "last_assistant_message": "Done"})).unwrap();
         };
-        let trashed = |s: &Store| Layout::load(s).unwrap().trashed("b");
+        let trashed = |s: &Store| layout::Layout::load(s).unwrap().trashed("b");
         hook(&mut s, "b", "SessionEnd");
         assert!(trashed(&s));
         hook(&mut s, "b", "Stop");

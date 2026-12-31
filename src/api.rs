@@ -136,7 +136,7 @@ async fn inbox(State(a): Ctx) -> Reply {
     let mut v = serde_json::to_value(views::inbox(&store, now)?)?;
     v["attention"] = serde_json::to_value(attention::load(&store, now)?)?;
     v["names"] = layout::names(&store)?;
-    for flag in ["archive_all", "focus_hides"] {
+    for flag in ["archive_all", "focus_hides", "auto_projects"] {
         v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
     }
     v["confirm_delete"] = json!(store.setting("confirm_delete")?.as_deref() != Some("0")); // on until turned off
@@ -199,6 +199,8 @@ struct Settings {
     focus_hides: Option<bool>,
     /// Ask before moving something to the trash.
     confirm_delete: Option<bool>,
+    /// Make a project for each new folder, instead of leaving its sessions unsorted.
+    auto_projects: Option<bool>,
     /// Any of "project:1", "group:2" and "session:abc". Empty for no focus.
     focus: Option<Vec<String>>,
 }
@@ -214,6 +216,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("archive_all", s.archive_all.map(flag)),
         ("focus_hides", s.focus_hides.map(flag)),
         ("confirm_delete", s.confirm_delete.map(flag)),
+        ("auto_projects", s.auto_projects.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
         ("focus", s.focus.map(|f| f.join("\n"))),

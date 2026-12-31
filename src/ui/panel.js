@@ -331,7 +331,9 @@ function renderPlace(key, refresh) {
   const group = kindOf(key) === "group";
   const project = group && list.length ? keysOf(list[0]).project : null;
   const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
-  const section = (g, rows) => h("section", { className: "members" }, g && h("h2", {}, h("a", { href: placeUrl(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
+  const section = (title, note, ...inside) => h("section", { className: "members" }, h("h2", {}, title, h("span", { className: "dim small" }, note)), inside);
+  // A dashed box, as on the map.
+  const cluster = (g, rows) => h("div", { className: "members cluster", "data-tint": colorOf(g) }, h("h3", {}, h("a", { href: placeUrl(g), title: description(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
   const groups = group ? [] : [...Map.groupBy(list.filter((n) => n.group), (n) => keysOf(n).group)];
   const loose = group ? list : list.filter((n) => !n.group);
   const top = same ? panel.querySelector(".scroll")?.scrollTop : 0;
@@ -344,12 +346,13 @@ function renderPlace(key, refresh) {
       known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
       known(key) && describing(key)),
     h("div", { className: "scroll" }, picking && list.length ? picker(list) : [
-      !group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group")),
-      groups.map(([g, rows]) => section(g, rows)), loose.length > 0 && section(null, loose),
+      !group && list.length > 0 && section("Groups", groups.length ? "" : "none yet", groups.map(([g, rows]) => cluster(g, rows)),
+        h("div", { className: "row-actions" }, h("button", { className: "with-icon", title: "Choose sessions to keep together. You can also drag one onto another on the map while holding Alt (Option on a Mac)", onclick: () => { pick(key); context.redraw(); } }, icon("plus"), "New group"))),
+      loose.length > 0 && section("Sessions", groups.length ? "not in a group" : "", loose.map(row)),
       !list.length && known(key) && h("p", { className: "dim" }, !size(key) ? "Nothing in it yet. Drag a session here, on the map or in the sidebar." : "No recent sessions here. The others appear with “Show all” on the map."),
       group && list.length > 0 && h("div", { className: "row-actions" }, h("button", { title: "Removes the group. Its sessions stay in the project", onclick: () => { location.hash = placeUrl(project); context.move(key, "apart"); } }, "Ungroup")),
-      folders(key).length > 0 && h("section", { className: "members" }, h("h2", {}, "Folders", h("span", { className: "dim small" }, "where its sessions were started")),
-        h("ul", { className: "folders" }, folders(key).map((f) => h("li", {}, icon("folder"), h("code", {}, f.path), h("span", { className: "dim small" }, count(f.sessions, "session")))))),
+      folders(key).length > 0 && section("Folders", group ? "where its sessions were started" : "new sessions started here join this project",
+        h("ul", { className: "folders" }, folders(key).map((f) => h("li", {}, icon("folder"), h("code", {}, f.path), h("span", { className: "dim small" }, [count(f.sessions, "session"), !group && f.joins && "project:" + f.joins !== key && `new ones join ${name("project:" + f.joins)}`].filter(Boolean).join(" · ")))))),
     ]));
   if (picking && !picking.shown) panel.querySelector("#group-name")?.focus();
   if (picking) picking.shown = true;

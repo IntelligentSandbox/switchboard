@@ -1,9 +1,10 @@
 // Dragging sessions and groups, on the map or in the sidebar: what a drop would do, and how that looks.
-import { h, keysOf, kindOf, name } from "./base.js";
+import { UNSORTED, h, keysOf, kindOf, name } from "./base.js";
 
 const spots = new Map(); // anything -> the project and group it is in
 export function setSpots(nodes, projects) {
   spots.clear();
+  spots.set(UNSORTED, { project: UNSORTED, group: null }); // even while it is empty
   for (const project of projects) spots.set(project, { project, group: null });
   for (const { session, group, project } of nodes.map(keysOf)) {
     spots.set(session, { project, group });
@@ -12,19 +13,25 @@ export function setSpots(nodes, projects) {
   }
 }
 
-/** What dropping `key` here would do. Null if nothing. */
+/** What dropping `key` here would do. Null if nothing. `free` means that it lands on the empty map, where the pointer is. */
 export function aim(key, e) {
   const hit = document.elementFromPoint(e.clientX, e.clientY);
   const onMap = hit?.closest("#canvas");
   if (!onMap && !hit?.closest("#side")) return null;
   const over = hit.closest("[data-key]")?.dataset.key;
-  if (!over) return onMap ? { to: "new", text: "Start a new project" } : null;
-  const [me, there] = [spots.get(key), spots.get(over)];
+  const me = spots.get(key);
+  if (!over && !(onMap && me)) return null;
+  if (!over) {
+    if (kindOf(key) === "group") return { to: "new", text: "Start a new project", free: true }; // a group is always in a project
+    return me.project === UNSORTED ? { to: "here", text: "Put it here", free: true } : { to: UNSORTED, text: `Take out of ${name(me.project)}`, free: true };
+  }
+  const there = spots.get(over);
   if (!me || !there || over === key) return null;
   const project = there.project === me.project ? null : { to: there.project, text: `Move to ${name(there.project)}` };
-  if (kindOf(key) === "group") return project;
+  if (kindOf(key) === "group") return there.project === UNSORTED ? null : project;
   if (there.group) return there.group === me.group ? null : { to: there.group, text: `Add to ${name(there.group)}` };
-  if (kindOf(over) === "session") return { to: over, text: "Group these two" };
+  if (there.project === UNSORTED && project && !onMap) return project;
+  if (kindOf(over) === "session") return { to: over, text: there.project === UNSORTED ? "Group these two in a new project" : "Group these two" };
   return project || (me.group && { to: me.project, text: `Take out of ${name(me.group)}` });
 }
 
@@ -57,11 +64,11 @@ export function dragRows(root, { drop, text }) {
     g.row.classList.remove("lifted");
     document.body.classList.remove("carrying-row");
     setTimeout(() => { moved = false; });
-    if (use && g.target) drop(g.key, g.target.to, g.at);
+    if (use && g.target) drop(g.key, g.target, g.at);
   };
   root.addEventListener("pointerdown", (e) => {
     const row = e.target.closest("[data-key]");
-    if (e.button || !row || kindOf(row.dataset.key) === "project" || e.target.closest("input, .side-tools, .twist")) return;
+    if (e.button || !row || !["session", "group"].includes(kindOf(row.dataset.key)) || e.target.closest("input, .side-tools, .twist")) return;
     grip = { row, key: row.dataset.key, x: e.clientX, y: e.clientY, live: false };
   });
   addEventListener("pointermove", (e) => {
@@ -71,7 +78,7 @@ export function dragRows(root, { drop, text }) {
       grip.row.classList.add("lifted");
       document.body.classList.add("carrying-row");
     }
-    const list = grip.row.parentElement;
+    const list = grip.row.closest(".projects");
     const box = list.getBoundingClientRect();
     if (e.clientX < box.right) list.scrollTop += e.clientY < box.top + 24 ? -10 : e.clientY > box.bottom - 24 ? 10 : 0;
     grip.at = e;

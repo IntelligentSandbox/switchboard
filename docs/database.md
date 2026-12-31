@@ -1,6 +1,6 @@
 # The database
 
-Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 9. The schema itself is in `src/store.rs`.
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 11. The schema itself is in `src/store.rs`.
 
 There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
 
@@ -11,6 +11,7 @@ erDiagram
     projects |o--o{ session_groups : "contains"
     session_groups |o--o{ sessions : "contains"
     projects |o--o{ sessions : "contains"
+    projects ||--o{ folders : "owns"
     trash |o--o{ sessions : "holds"
     sessions |o--o| archive : "is saved as"
 ```
@@ -44,8 +45,9 @@ The main columns of `events`:
 
 | Table | One row is | Worth knowing |
 |---|---|---|
-| `sessions` | Your changes to one session: name, color, note, project and group, whether it is hidden or in the Trash | A session can have events but no row here. `last_looked` is no longer used |
-| `projects` | A project: name, description, color, place on the canvas | `path` is its repository, or empty if you made it yourself |
+| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is hidden or in the Trash | Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `last_looked` is no longer used |
+| `projects` | A project: name, description, color, place on the canvas | `kept` marks one that stays while it is empty. `path` is no longer used |
+| `folders` | A folder, and the project that new sessions in it join | One project per folder. A folder without a row has none |
 | `session_groups` | A group inside a project | |
 | `cleared` | An event you reviewed or dismissed | Your last review of a session is the newest row here for one of its `turn_end` events |
 | `opens` | A time you opened a session, and when you next acted in it | Used by "Is it helping?" |

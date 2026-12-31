@@ -133,7 +133,7 @@ fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Re
             continue;
         }
         let goal = goal(store, &session)?.map(|g| g.summary).unwrap_or_default();
-        let (name, place) = (user_state(store, &session)?.name, layout.of(store, &session)?);
+        let (name, place) = (user_state(store, &session)?.name, layout.place(&session));
         for (kind, e) in found {
             let intent = if kind == "approval" { intent(store, &e)? } else { None };
             items.push(InboxItem { kind, level: e.risk.level, goal: goal.clone(), name: name.clone(), place, intent, since: e.ts, event: light(&e, true) });
@@ -141,7 +141,7 @@ fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Re
     }
 
     let current = match store.setting("current_session")? {
-        Some(s) => layout.of(store, &s)?.project,
+        Some(s) => layout.place(&s).project,
         None => None,
     };
     let is_critical = |i: &InboxItem| i.kind == "approval" && i.level == Level::Critical;
@@ -207,6 +207,8 @@ pub struct SessionRow {
     pub place: Place,
     pub name: Option<String>,
     pub color: Option<String>,
+    #[serde(skip)]
+    pub at: Option<(f64, f64)>,
     pub goal: String,
     pub last_seen: i64,
     pub ended: bool,
@@ -228,9 +230,9 @@ pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
         .map(|(session_id, harness, last_seen, folder, shown)| {
             let goal = goal(store, &session_id)?.map(|g| g.summary).unwrap_or_default();
             let ended = ended(store, &session_id)?;
-            let (place, Mine { name, color, .. }) = (layout.place(&session_id, folder.as_deref()), user_state(store, &session_id)?);
+            let (place, Mine { name, color, at, .. }) = (layout.place(&session_id), user_state(store, &session_id)?);
             let cwd = start_dir(store, &session_id)?;
-            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, color, last_seen })
+            Ok(SessionRow { cwd, shown_until: shown.unwrap_or(0), goal, ended, session_id, harness, folder, place, name, color, at, last_seen })
         })
         .collect()
 }
@@ -247,6 +249,8 @@ pub struct Node {
     pub place: Place,
     pub name: Option<String>,
     pub color: Option<String>,
+    /// Where the user put it on the map. Only used while it is unsorted.
+    pub at: Option<(f64, f64)>,
     pub harness: String,
     pub goal: String,
     /// approval | question | failure | finished | working | interrupted | quiet | ended
@@ -299,7 +303,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, harness: s.harness, goal: s.goal });
+        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, at: s.at, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -425,7 +429,7 @@ pub struct Card {
 pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
     let events = store.session(session)?;
     let Some(last) = events.last() else { return Ok(None) };
-    let Mine { note, name, color } = user_state(store, session)?;
+    let Mine { note, name, color, .. } = user_state(store, session)?;
     let last_reviewed = last_reviewed(store, session)?;
     let new: Vec<&Event> = events.iter().filter(|e| e.ts > last_reviewed.unwrap_or(0)).collect();
     let line = |e: &Event, text: &str| Line { text: text.to_owned(), events: vec![e.id] };
@@ -465,7 +469,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
     let text = |e: &Event| Line { text: e.detail_str("text").unwrap_or(&e.summary).to_owned(), events: vec![e.id] };
     Ok(Some(Card {
         session_id: session.to_owned(),
-        place: layout.of(store, session)?,
+        place: layout.place(session),
         trashed: layout.trashed(session),
         cwd: start_dir(store, session)?,
         name,
@@ -498,11 +502,12 @@ pub struct Mine {
     pub note: Option<String>,
     pub name: Option<String>,
     pub color: Option<String>,
+    pub at: Option<(f64, f64)>,
 }
 
 pub fn user_state(store: &Store, session: &str) -> Result<Mine> {
-    let mut q = store.db.prepare_cached("SELECT note, name, color FROM sessions WHERE session_id = ?")?;
-    Ok(q.query_row([session], |r| Ok(Mine { note: r.get(0)?, name: r.get(1)?, color: r.get(2)? })).optional()?.unwrap_or_default())
+    let mut q = store.db.prepare_cached("SELECT note, name, color, x, y FROM sessions WHERE session_id = ?")?;
+    Ok(q.query_row([session], |r| Ok(Mine { note: r.get(0)?, name: r.get(1)?, color: r.get(2)?, at: r.get::<_, Option<f64>>(3)?.zip(r.get(4)?) })).optional()?.unwrap_or_default())
 }
 
 /// When the user last marked this session's work as reviewed.
@@ -779,7 +784,7 @@ pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
     let prompts = store.events("kind = 'prompt' AND actor = 'user' AND ts > ?", &[&(now - 28 * DAY)])?;
     let mut days: Vec<(i64, usize, usize)> = vec![]; // (days ago, prompts, switches)
     let layout = Layout::load(store)?;
-    let mut prev: Option<Option<i64>> = None;
+    let mut prev: Option<Result<i64, &Option<String>>> = None;
     for p in &prompts {
         let ago = days_ago(p.ts);
         if days.last().is_none_or(|d| d.0 != ago) {
@@ -787,8 +792,8 @@ pub fn stats(store: &Store, now: i64, today: i64) -> Result<Value> {
         }
         let d = days.last_mut().expect("just pushed");
         d.1 += 1;
-        // Counted by the user's own projects, so two folders in one project are not a switch.
-        let project = layout.place(&p.session_id, p.project.as_deref()).project;
+        // Counted by the user's own projects, so two folders in one project are not a switch. Unsorted sessions go by folder.
+        let project = layout.place(&p.session_id).project.ok_or(&p.project);
         d.2 += usize::from(prev.is_some_and(|q| q != project));
         prev = Some(project);
     }

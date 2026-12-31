@@ -28,8 +28,8 @@ const COLUMNS: &str = "id, session_id, project, title, saved, updated,
     (SELECT COUNT(*) FROM json_each(body) WHERE json_extract(value, '$.role') IN ('user', 'agent'))";
 
 fn entry(r: &Row, layout: &Layout) -> rusqlite::Result<Entry> {
-    let (session_id, folder): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
-    let project = session_id.as_ref().and_then(|s| layout.place(s, folder.as_deref()).project);
+    let session_id: Option<String> = r.get(1)?;
+    let project = session_id.as_ref().and_then(|s| layout.place(s).project);
     Ok(Entry { id: r.get(0)?, session_id, project, title: r.get(3)?, saved: r.get(4)?, updated: r.get(5)?, messages: r.get(6)? })
 }
 
