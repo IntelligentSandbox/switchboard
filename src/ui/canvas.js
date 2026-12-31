@@ -1,6 +1,7 @@
 // The map: a frame per project, groups inside it, a card per session, and its subagents wired underneath.
+// Unsorted sessions are cards without a frame around them.
 // Everything has a fixed place, so a card can change state without moving.
-import { ago, colorOf, description, folder, go, h, icon, inFocus, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
+import { UNSORTED, ago, colorOf, description, folder, go, h, icon, inFocus, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
 import * as dnd from "./drag.js";
 
 const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18, EMPTY_H = 64;
@@ -12,6 +13,7 @@ let view = { x: 0, y: 0, k: 1 };
 let bounds = { x: 0, y: 0, w: 0, h: 0 };
 let frames = new Map(); // project or group -> rectangle
 let places = new Map(); // session -> rectangle
+let loners = new Set(); // the sessions in no project, which have a place of their own
 let pieces = []; // every element, with the keys it moves along with
 let touched = false; // the user has moved the map, so leave it where it is
 
@@ -100,32 +102,48 @@ function block({ key, groups, loose }) {
   const { spots, w, h } = shelves(parts, bestShelves(parts, GAP, (s) => 1 / Math.max(s.w, s.h * 1.5)), GAP);
   return { key, parts: parts.map((p, i) => ({ ...p, x: PAD + spots[i].x, y: HEAD + spots[i].y })), w: PAD * 2 + w, h: HEAD + h + PAD };
 }
-let arranged = { members: "", limit: 0 };
+let arranged = { members: "", limit: 0, row: 0 };
+
+const near = (a, b) => a.x < b.x + b.w + 12 && b.x < a.x + a.w + 12 && a.y < b.y + b.h + 12 && b.y < a.y + a.h + 12;
 
 /** Moves boxes down until none overlap. Earlier ones keep their place. */
 function settle(boxes) {
   const out = [];
   for (const b of boxes) {
     const s = { ...b };
-    const near = (o) => s.x < o.x + o.w + 12 && o.x < s.x + s.w + 12 && s.y < o.y + o.h + 12 && o.y < s.y + s.h + 12;
-    for (let hit; (hit = out.find(near)); ) s.y = hit.y + hit.h + FRAME_GAP;
+    for (let hit; (hit = out.find((o) => near(s, o))); ) s.y = hit.y + hit.h + FRAME_GAP;
     out.push(s);
   }
   return out;
 }
 const readingOrder = (a, b) => a.y - b.y || a.x - b.x;
 
-/** Projects where the user put them, or all arranged automatically until one has been moved. */
-function arrange(blocks, limit) {
+/** The nearest place to `me` where it covers none of the others. */
+function nearestFree(me, others) {
+  let best = null;
+  for (const x of [me.x, ...others.flatMap((o) => [o.x - me.w - GAP, o.x + o.w + GAP])]) {
+    for (const y of [me.y, ...others.flatMap((o) => [o.y - me.h - GAP, o.y + o.h + GAP])]) {
+      const far = Math.hypot(x - me.x, y - me.y);
+      if ((!best || far < best.far) && !others.some((o) => near({ ...me, x, y }, o))) best = { x, y, far };
+    }
+  }
+  return { ...me, x: best.x, y: best.y };
+}
+
+/** Projects and unsorted sessions where the user put them. The rest go below those: projects first, then sessions in neat rows. */
+function arrange(blocks, cards, { limit, row }) {
   const spots = new Map();
-  const fixed = blocks.filter((b) => position(b.key)).map(({ key, w, h }) => { const [x, y] = position(key); return { key, x, y, w, h }; });
-  // A project that has grown since then pushes down the ones it would cover.
+  const fixed = [...blocks, ...cards].filter((b) => b.at).map(({ key, at: [x, y], w, h }) => ({ key, x, y, w, h }));
+  // One that has grown since then pushes down the ones it would cover.
   for (const b of settle(fixed.sort(readingOrder))) spots.set(b.key, b);
-  const done = [...spots.values()];
-  const left = done.length ? Math.min(...done.map((b) => b.x)) : 0;
-  const under = done.length ? Math.max(...done.map((b) => b.y + b.h)) + FRAME_GAP : 0;
-  const rest = blocks.filter((b) => !spots.has(b.key));
-  shelves(rest, limit, FRAME_GAP).spots.forEach(({ x, y }, i) => spots.set(rest[i].key, { x: left + x, y: under + y, w: rest[i].w, h: rest[i].h }));
+  const below = (boxes, wide, gap) => {
+    const rest = boxes.filter((b) => !b.at);
+    const over = around([...spots.values()]);
+    const top = spots.size ? over.y + over.h + FRAME_GAP : 0;
+    shelves(rest, Math.max(wide, over.w), gap).spots.forEach(({ x, y }, i) => spots.set(rest[i].key, { x: over.x + x, y: top + y, w: rest[i].w, h: rest[i].h }));
+  };
+  below(blocks, limit, FRAME_GAP);
+  below(cards, row, GAP);
   return spots;
 }
 function around(boxes) {
@@ -134,7 +152,7 @@ function around(boxes) {
   return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
 }
 
-/** `shown` lists the projects in order, because an empty one has no sessions to tell of it. */
+/** `shown` lists the projects in order, because an empty one has no sessions to tell of it, and Unsorted if it has any. */
 export function draw(nodes, shown, { focus, selected }) {
   const projects = new Map(shown.map((key) => [key, { key, groups: new Map(), loose: [] }]));
   for (const n of nodes) {
@@ -142,20 +160,33 @@ export function draw(nodes, shown, { focus, selected }) {
     const p = projects.get(project);
     (group ? p.groups.get(group) || p.groups.set(group, []).get(group) : p.loose).push(measure(n));
   }
-  [frames, places, pieces] = [new Map(), new Map(), []];
-  const blocks = [...projects.values()].map(block);
+  const cards = (projects.get(UNSORTED)?.loose || []).map((m) => ({ key: keysOf(m.s).session, m, at: m.s.at, w: W, h: m.height }));
+  projects.delete(UNSORTED);
+  [frames, places, pieces, loners] = [new Map(), new Map(), [], new Set(cards.map((c) => c.key))];
+  const blocks = [...projects.values()].map((p) => ({ ...block(p), at: position(p.key) }));
   // The arrangement changes only when sessions come, go or are moved, never because one changed state.
   const members = innerWidth + "x" + innerHeight + shown.join() + nodes.map((n) => Object.values(keysOf(n))).join();
   if (members !== arranged.members) {
     const v = room();
-    arranged = { members, limit: bestShelves(blocks, FRAME_GAP, (s) => Math.min(1, v.w / s.w, v.h / s.h)) };
+    const fits = (s) => Math.min(1, v.w / s.w, v.h / s.h);
+    arranged = { members, limit: bestShelves(blocks, FRAME_GAP, fits), row: bestShelves(cards, GAP, fits) };
   }
-  const spots = arrange(blocks, arranged.limit);
+  const spots = arrange(blocks, cards, arranged);
   bounds = around([...spots.values()]);
 
   // `keys` is what the piece belongs to, so that dragging one thing takes its parts along.
   const add = (el, ...keys) => pieces.push({ el, keys });
   const held = (n) => !inFocus(focus, n);
+  const put = (m, x, y, ...around) => {
+    const key = keysOf(m.s).session;
+    const dim = held(m.s);
+    places.set(key, { x, y, w: W, h: m.height });
+    if (m.lines.length) add(wires(m, x, y), key, ...around);
+    add(card(m.s, x, y, dim && m.s.level !== "critical", selected === key), key, ...around);
+    add(bin(key, label(m.s), { left: x + W - 38 + "px", top: y + 8 + "px" }), key, ...around);
+    m.subs.forEach((a, i) => add(sub(m.s, a, x + SUB_IN + a.depth * 14, y + m.at(i), dim), key, ...around));
+    if (m.hidden) add(h("div", { className: "sub more", "data-key": key, style: { left: x + SUB_IN + "px", top: y + m.at(m.subs.length) + "px", width: W - SUB_IN + "px" } }, `${m.hidden} more subagents`), key, ...around);
+  };
   for (const b of blocks) {
     const { x, y } = spots.get(b.key);
     const cards = b.parts.flatMap((p) => p.cards.map((c) => c.m.s));
@@ -166,19 +197,10 @@ export function draw(nodes, shown, { focus, selected }) {
       if (p.key) {
         add(frame(p.key, px, py, p, p.cards.every((c) => held(c.m.s)), selected), p.key, b.key);
       }
-      for (const { m, x: cx, y: cy } of p.cards) {
-        const [nx, ny] = [px + cx, py + cy];
-        const key = "session:" + m.s.session_id;
-        const dim = held(m.s);
-        places.set(key, { x: nx, y: ny, w: W, h: m.height });
-        if (m.lines.length) add(wires(m, nx, ny), key, p.key, b.key);
-        add(card(m.s, nx, ny, dim && m.s.level !== "critical", selected === key), key, p.key, b.key);
-        add(bin(key, label(m.s), { left: nx + W - 38 + "px", top: ny + 8 + "px" }), key, p.key, b.key);
-        m.subs.forEach((a, i) => add(sub(m.s, a, nx + SUB_IN + a.depth * 14, ny + m.at(i), dim), key, p.key, b.key));
-        if (m.hidden) add(h("div", { className: "sub more", "data-key": key, style: { left: nx + SUB_IN + "px", top: ny + m.at(m.subs.length) + "px", width: W - SUB_IN + "px" } }, `${m.hidden} more subagents`), key, p.key, b.key);
-      }
+      for (const c of p.cards) put(c.m, px + c.x, py + c.y, p.key, b.key);
     }
   }
+  for (const c of cards) put(c.m, spots.get(c.key).x, spots.get(c.key).y);
   const active = document.activeElement?.dataset?.node; // keep keyboard focus across redraws
   world.replaceChildren(...pieces.map((p) => p.el));
   if (active) world.querySelector(`[data-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
@@ -203,7 +225,7 @@ function bin(key, text, style = {}) {
 function card(s, x, y, dim, selected) {
   const st = statusOf(s.status, s.level);
   return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
-    "aria-label": `${st.label}: ${label(s)}, ${name("project:" + s.project)}`, style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
+    "aria-label": `${st.label}: ${label(s)}, ${name(keysOf(s).project)}`, style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
     h("div", { className: "node-title" }, label(s)),
     h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim" }, ago(s.since))));
 }
@@ -301,13 +323,13 @@ root.addEventListener("click", (e) => {
     const href = e.target.closest("a")?.getAttribute("href");
     e.preventDefault();
     if (href) go(href);
-  }
+  } else if (!e.target.closest("[data-key]")) context.close();
 }, true);
 root.addEventListener("dragstart", (e) => e.preventDefault());
 
-// ---------- arranging: drag a session or group onto something, or a project anywhere ----------
+// ---------- arranging: drag a session or group onto something, or a project or unsorted session anywhere ----------
 
-let context = {}; // { move, place, remove }
+let context = {}; // { move, place, remove, close }
 export const setup = (c) => { context = c; };
 let editing = false;
 let grip = null; // what is being dragged
@@ -316,16 +338,25 @@ const toWorld = (e) => { const b = root.getBoundingClientRect(); return { x: (e.
 export const isEditing = () => editing;
 export function edit(on) { editing = on; arranging(on); document.body.classList.toggle("editing", on); }
 const arranging = (on) => document.body.classList.toggle("arranging", on);
-const idOf = (key) => Number(key.split(":")[1]);
-const projectFrames = () => [...frames].filter(([k]) => kindOf(k) === "project").map(([key, f]) => ({ key, ...f }));
+const isCard = (key) => kindOf(key) === "session";
+/** Everything with a place of its own: projects and unsorted sessions. */
+const movables = () => [...[...frames].filter(([k]) => kindOf(k) === "project"), ...[...places].filter(([k]) => loners.has(k))].map(([key, f]) => ({ key, ...f }));
 
-/** Lines a project up with its neighbours: the same edges, or the usual gap beside them. */
+/** Where everything goes when `key` is put at a spot. A project stays there and the others make room; a session takes the
+ * nearest free place. All are included, so that nothing else shifts later. */
+export function placed(key, at) {
+  const others = movables().filter((o) => o.key !== key).sort(readingOrder);
+  const me = { w: W, h: H, ...(frames.get(key) || places.get(key)), key, ...at };
+  return (isCard(key) ? [nearestFree(me, others), ...others] : settle([me, ...others])).map((b) => [b.key, b.x, b.y]);
+}
+
+/** Lines something up with its neighbours: the same edges, or the usual gap beside them. */
 function snap(me, x, y) {
-  const others = projectFrames().filter((o) => o.key !== me.key);
+  const others = movables().filter((o) => o.key !== me.key).map((o) => ({ ...o, gap: isCard(o.key) && isCard(me.key) ? GAP : FRAME_GAP }));
   const nearest = (v, edges) => edges.reduce((best, x) => (Math.abs(x - v) < Math.abs(best - v) ? x : best), Infinity);
   const pull = (v, edges) => { const to = nearest(v, edges); return Math.abs(to - v) * view.k < SNAP ? to : v; };
-  return [pull(x, others.flatMap((o) => [o.x, o.x + o.w - me.w, o.x + o.w + FRAME_GAP, o.x - me.w - FRAME_GAP])),
-    pull(y, others.flatMap((o) => [o.y, o.y + o.h - me.h, o.y + o.h + FRAME_GAP, o.y - me.h - FRAME_GAP]))];
+  return [pull(x, others.flatMap((o) => [o.x, o.x + o.w - me.w, o.x + o.w + o.gap, o.x - me.w - o.gap])),
+    pull(y, others.flatMap((o) => [o.y, o.y + o.h - me.h, o.y + o.h + o.gap, o.y - me.h - o.gap]))];
 }
 
 function carry(e) {
@@ -334,12 +365,14 @@ function carry(e) {
   if (!grip.live) { grip.live = true; root.classList.add("carrying"); for (const p of mine) p.el.classList.add("lifted"); }
   let [dx, dy] = [at.x - grip.from.x, at.y - grip.from.y];
   const start = frames.get(grip.key) || places.get(grip.key);
-  if (kindOf(grip.key) === "project") {
+  const project = kindOf(grip.key) === "project";
+  if (!project) {
+    grip.target = dnd.aim(grip.key, e);
+    dnd.show(grip.target?.to === "here" ? null : grip.target, e);
+  }
+  if (project || (isCard(grip.key) && grip.target?.free)) {
     const [x, y] = snap({ key: grip.key, ...start }, start.x + dx, start.y + dy);
     [dx, dy] = [x - start.x, y - start.y];
-  } else {
-    grip.target = dnd.aim(grip.key, e);
-    dnd.show(grip.target, e);
   }
   grip.at = { x: start.x + dx, y: start.y + dy };
   for (const p of mine) p.el.style.transform = `translate(${dx}px, ${dy}px)`;
@@ -353,16 +386,19 @@ async function release(drop) {
   root.classList.remove("carrying");
   let done = false; // the redraw put everything in its new place
   if (drop && kindOf(g.key) === "project") {
-    // The dropped project stays where it is and the others make room. All are saved, so nothing else shifts later.
-    const all = projectFrames();
     touched = true;
-    done = await context.place(settle([{ ...all.find((f) => f.key === g.key), ...g.at }, ...all.filter((f) => f.key !== g.key).sort(readingOrder)]).map((b) => [idOf(b.key), b.x, b.y]), `Moved ${name(g.key)}. `);
-  } else if (drop && g.target) done = await context.move(g.key, g.target.to, { x: g.at.x - PAD, y: g.at.y - HEAD });
+    done = await context.place(placed(g.key, g.at), `Moved ${name(g.key)}. `);
+  } else if (drop && g.target) {
+    if (g.target.free) touched = true;
+    done = await context.move(g.key, g.target.to, g.target.free ? g.at : null);
+  }
   if (done) return;
   for (const p of pieces) { p.el.classList.remove("lifted"); p.el.style.transform = ""; }
 }
-/** Where on the map a pointer is, for something dropped from outside it. */
-export const spotAt = (e) => { const p = toWorld(e); return { x: p.x - PAD - W / 2, y: p.y - HEAD - H / 2 }; };
+/** Where a card goes on the map when it is dropped from outside, with the pointer in its middle. */
+export const spotAt = (e) => { const p = toWorld(e); return { x: p.x - W / 2, y: p.y - H / 2 }; };
+/** Where the frame of a new project goes, so that what was dropped at this spot stays there. */
+export const frameAt = ({ x, y }) => ({ x: x - PAD, y: y - HEAD });
 
 // Holding Alt (Option on a Mac) arranges without turning edit mode on.
 addEventListener("keydown", (e) => {

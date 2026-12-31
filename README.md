@@ -6,7 +6,7 @@ It records what Claude Code reports through its hooks and shows it in a local we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.png">
-  <img src="docs/images/map.png" alt="The map: four projects with a card per session, and the most urgent request in a bar above them">
+  <img src="docs/images/map.png" alt="The map: four projects and an unsorted session, with a card per session, and the most urgent request in a bar above them">
 </picture>
 
 ## Quickstart
@@ -63,21 +63,24 @@ Hover over anything unfamiliar for an explanation.
 |---|---|
 | ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
 
-**Arranging:** each folder starts as its own project. Press `+` beside **Projects** in the sidebar to make an empty one, which stays until you delete it. To group sessions, press **New group** in a project's panel (or `+` beside it in the sidebar) and tick the sessions. Or drag. In the sidebar you can drag at any time; on the map, press **Edit** first or hold `Option` (`Alt`).
+**Arranging:** a new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
+
+Press `+` beside **Projects** in the sidebar to make an empty project, which stays until you delete it. To group sessions, press **New group** in a project's panel (or `+` beside it in the sidebar) and tick the sessions. Or drag. In the sidebar you can drag at any time; on the map, press **Edit** first or hold `Option` (`Alt`).
 
 | Drag | Onto | Result |
 |---|---|---|
 | a session | another session | the two become a group |
 | a session | a group | it joins the group |
 | a session or group | a project | it moves there |
-| a session or group | empty space on the map | a new project |
-| a project (map only) | anywhere on the map | it stays there, lined up with its neighbours; any it would cover move down |
+| a session | Unsorted, or empty space on the map | it leaves its project |
+| a group | empty space on the map | a new project |
+| a project or unsorted session | anywhere on the map | it stays there, lined up with its neighbours |
 
-**Tidy up**, beside the zoom buttons, puts moved projects back into neat rows. Every move can be undone. Click a project, group or session to rename it or to focus on it. Focus holds everything else back, except critical approvals. You can focus on several at once.
+**Tidy up**, beside the zoom buttons, puts projects and unsorted sessions back into neat rows. Every move can be undone. Click a project, group or session to rename it or to focus on it. Focus holds everything else back, except critical approvals. You can focus on several at once.
 
 **Deleting:** hover over a project, group or session on the map and press the trash button, or use the one in its panel. It leaves the map but keeps running: deleting does not touch Claude Code's own session. It comes back by itself if you prompt it again, and critical approvals always show. The Trash and the Archive are separate, so a saved copy survives deleting.
 
-Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
+Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Click empty space on the map to close the open panels. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
 
 **Interruptions:** notifications for critical approvals start off. Turn them on in Settings; they need a Switchboard tab open. Everything else waits for a break: when you finish an item, or every 25 minutes.
 

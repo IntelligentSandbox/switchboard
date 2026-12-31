@@ -37,6 +37,8 @@ function settings(box) {
       row("Minutes between breaks", "A break also starts when you finish the item you are on.", number("break-min", "Minutes between breaks", a.break_minutes, 1, 480, "break_minutes")),
       row("Reviews before a reminder", "When more finished sessions than this are waiting, the queue suggests clearing some first. It never blocks.", number("review-max", "Reviews before a reminder", box.review_limit, 1, 100, "review_limit")),
       row("Hide what is not in focus", "While you focus on a project, group or session, take everything else off the map. When this is off, the rest stays but is faded. Critical approvals always appear above the map.", toggle("focus-hides", "Hide what is not in focus", box.focus_hides, () => context.set({ focus_hides: !box.focus_hides })))),
+    h("section", { className: "rows" }, h("h2", {}, "Projects"),
+      row("Make projects for new folders", "When a session starts in a folder that no project has yet, make a project for it. When this is off, the session goes to Unsorted. In a folder that a project already has, it always joins that project.", toggle("auto-projects", "Make projects for new folders", box.auto_projects, () => context.set({ auto_projects: !box.auto_projects })))),
     h("section", { className: "rows" }, h("h2", {}, "Archive"),
       row("Save all sessions", "From now on, keep a copy of what is said in every session in the Archive and update it after each turn. To save an earlier one, open its session and press the archive button.", toggle("archive-all", "Save all sessions", box.archive_all, () => context.set({ archive_all: !box.archive_all })))),
     h("section", { className: "rows" }, h("h2", {}, "Trash"),

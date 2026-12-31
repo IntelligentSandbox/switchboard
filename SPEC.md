@@ -156,17 +156,22 @@ Messages are shown as formatted Markdown, or as written if I choose that in Sett
 6. **Changes** (M3). Entity-level diff, with the line diff one click away.
 7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
 
-**Arranging.** Sessions sit in projects, optionally inside a group. There are only these two levels.
+**Arranging.** Sessions sit in projects, optionally inside a group, or in "Unsorted" if they have no project. There are only these two levels.
 
-- A session starts in the project of its folder, shown as "Project N" with the folder name beside it, or a count if its sessions come from several folders. Folders belong to sessions: hovering over a session shows where it was started, and a project's panel lists every folder inside it. Moving a session never changes the event log; its place is stored separately and applied on read.
-- Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, a session or group into a project, or onto empty space for a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
+- **A folder belongs to one project at most, and a project can have several folders.** Here a folder means the repository a session is started in, or the folder itself outside one. A new session joins the project that its folder belongs to.
+- For a folder that no project has, a setting decides: the session goes to Unsorted (default), or gets a new project. The setting never moves sessions that are already there.
+- Moving a session into a project gives its folder to that project, unless another project still has sessions from it. When the last session from a folder leaves a project, the folder leaves too.
+- Unsorted has its own section below Projects in the sidebar. On the map its sessions are cards without a frame. Sessions can be dragged in and out. It holds no groups, so grouping two unsorted sessions makes a project.
+- A project is shown as "Project N" until I name it, with its folder's name beside it, or a count if there are several. Hovering over a session shows where it was started, and a project's panel lists every folder inside it. Moving a session never changes the event log; its place is stored separately.
+- A project I made or named stays when it is empty, until I delete it.
+- Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, or a session or group into a project. On empty space, a session leaves its project and stays where I dropped it, and a group gets a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
 - Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
-- Projects are arranged automatically until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
+- Projects and unsorted sessions are arranged automatically, in rows with the projects first, until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
+- Clicking empty space on the map closes the open panels.
 - Projects and groups can have a description, shown on hover.
 - Projects, groups and sessions can each have a tint from a small palette. It only colours backgrounds, so status keeps its borders, icons and labels, and it has no red, orange or yellow, which mean that something needs me.
 - Projects, groups and sessions can each be renamed, focused and deleted, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
-- New sessions always start in their folder's project, even if I moved the earlier ones.
-- Switches are counted between my projects, so two folders in one project are not a switch.
+- Switches are counted between my projects, so two folders in one project are not a switch. Unsorted sessions are counted by folder.
 
 ### Re-entry card
 
@@ -251,6 +256,7 @@ Unparseable shell is High, not Normal. The rules see the command, not what a scr
 
 - Use `sem-core` for entity extraction and diffing. Do not write an AST differ or draw raw ASTs.
 - Languages: Rust first; line diff for everything else.
+- *Stretch, distant future:* a live diagram of the system, drawn by an LLM, that shows it before and after a session's changes. It adds to the entity diff and does not replace it. Label it as a model's reading of the code, not a fact.
 - Rust flags: public signature changed, `unsafe` added, `unwrap`/`expect` added outside tests, test removed or ignored, dependency added.
 - Attribution: snapshot affected files before and after each mutating tool call. If two sessions share a worktree, mark the change "ambiguous" instead of guessing. Recommend one worktree per agent.
 
@@ -373,6 +379,13 @@ If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal"
 *Done when:* a Claude Code session's handoff starts a Codex session that continues the task without re-reading everything, with no multiplexer installed.
 
 **M7: desktop app.** Tauri shell around the same UI, for tray status and native notifications. Tauri over Electron: the backend is already Rust and the download is smaller. Trade-off: it uses each OS's own webview, so test the UI on each.
+
+- **Menu bar item:** the number of sessions in focus that need me, or of all sessions when there is no focus. Opening it lists them by project, and clicking one opens that session.
+- **Sounds for notifications:** off by default. Settings has two separate switches:
+  - *Critical approvals:* play at once from any session, whatever is in focus.
+  - *Sessions in focus:* play for their approvals, questions and failures, but wait for a break like other notifications. Without a focus, this plays nothing.
+
+  Nothing else makes a sound. Several at once make one sound, and the system's mute and Do Not Disturb are respected.
 
 ## Adoption
 

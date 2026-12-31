@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
+const MIGRATIONS: [&str; 11] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -109,6 +109,34 @@ ALTER TABLE trash ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN touched INTEGER;
 ";
 
+/// Folders belong to one project each, and a project can have several. `sessions.folder` is where a session was
+/// started, and its place no longer changes by itself after that. Without a project or group it is unsorted.
+/// Everything stays where it was. A folder goes to its old project or, if none of its sessions are left there, to
+/// the project that has the newest one. `projects.path` is no longer used.
+const V10: &str = "
+ALTER TABLE sessions ADD COLUMN folder TEXT;
+CREATE TABLE folders (path TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id));
+INSERT INTO sessions (session_id, folder)
+  SELECT session_id, folder FROM (SELECT session_id, project AS folder, MIN(ts) FROM events WHERE project IS NOT NULL GROUP BY session_id) WHERE true
+  ON CONFLICT(session_id) DO UPDATE SET folder = excluded.folder;
+UPDATE sessions SET project = (SELECT p.id FROM events e JOIN projects p ON p.path = e.project WHERE e.session_id = sessions.session_id ORDER BY e.ts DESC, e.id DESC LIMIT 1)
+  WHERE project IS NULL AND group_id IS NULL;
+INSERT INTO folders SELECT path, id FROM projects WHERE path IS NOT NULL;
+WITH placed AS (
+  SELECT s.folder, COALESCE(g.project, s.project) AS project, (SELECT MIN(ts) FROM events e WHERE e.session_id = s.session_id) AS ts
+  FROM sessions s LEFT JOIN session_groups g ON g.id = s.group_id WHERE COALESCE(g.project, s.project) IS NOT NULL
+)
+UPDATE folders SET project = (SELECT project FROM placed WHERE folder = path ORDER BY ts DESC LIMIT 1)
+  WHERE EXISTS (SELECT 1 FROM placed WHERE folder = path) AND NOT EXISTS (SELECT 1 FROM placed WHERE folder = path AND placed.project = folders.project);
+UPDATE projects SET path = NULL;
+";
+
+/// Where the user put a session on the map. Only used while it is unsorted.
+const V11: &str = "
+ALTER TABLE sessions ADD COLUMN x REAL;
+ALTER TABLE sessions ADD COLUMN y REAL;
+";
+
 pub struct Store {
     pub db: Connection,
     pub host_id: String,
@@ -132,7 +160,9 @@ impl Store {
 
     #[cfg(test)]
     pub fn memory() -> Self {
-        Self::init(Connection::open_in_memory().unwrap(), "test-host".into()).unwrap()
+        let s = Self::init(Connection::open_in_memory().unwrap(), "test-host".into()).unwrap();
+        s.set("auto_projects", "1").unwrap(); // most tests are about projects, so each folder gets one
+        s
     }
 
     fn init(db: Connection, host_id: String) -> Result<Self> {
@@ -178,7 +208,7 @@ impl Store {
             ])?;
         let id = self.db.last_insert_rowid();
         if let Some(p) = &x.project {
-            self.exec("INSERT OR IGNORE INTO projects (path) VALUES (?)", &[p])?;
+            crate::layout::launch(self, &d.session_id, p)?;
         }
         Ok(id)
     }
@@ -289,11 +319,37 @@ mod tests {
         db.execute_batch("INSERT INTO settings VALUES ('focus', '/a')").unwrap();
         let s = Store::init(db, "x".into()).unwrap();
         assert_eq!(s.setting("focus").unwrap().as_deref(), Some("project:2"));
-        let paths: Vec<String> = s.db.prepare("SELECT path FROM projects ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let paths: Vec<String> = s.db.prepare("SELECT path FROM folders ORDER BY project").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(paths, ["/z", "/a"]);
         assert_eq!(s.session("s").unwrap().len(), 3);
         let too_new = Connection::open_in_memory().unwrap();
         too_new.execute_batch("PRAGMA user_version = 99").unwrap();
         assert!(Store::init(too_new, "x".into()).is_err());
+    }
+
+    #[test]
+    fn upgrades_keep_every_session_where_it_was() {
+        let db = Connection::open_in_memory().unwrap();
+        for m in &MIGRATIONS[..9] {
+            db.execute_batch(m).unwrap();
+        }
+        db.execute_batch("PRAGMA user_version = 9; INSERT INTO projects (path) VALUES ('/one'), ('/two'), (NULL); INSERT INTO session_groups (project) VALUES (3);").unwrap();
+        // a stays in /one; b, c and d were all moved out of /two, d last; e has moved on from /one to /two by itself.
+        for (ts, (session, folder)) in [("a", "/one"), ("b", "/two"), ("c", "/two"), ("d", "/two"), ("e", "/one"), ("e", "/two")].iter().enumerate() {
+            db.execute_batch(&format!(
+                "INSERT INTO raw (ts, harness, body) VALUES (1, 'h', '{{}}');
+                 INSERT INTO events (host_id, harness, session_id, ts, kind, actor, category, summary, risk_level, risk_rules, detail, project, raw_ref)
+                 VALUES ('x', 'h', '{session}', {ts}, 'prompt', 'user', 'user', '', 'quiet', '[]', '{{}}', '{folder}', 1);"
+            ))
+            .unwrap();
+        }
+        db.execute_batch("INSERT INTO sessions (session_id, project, group_id, name) VALUES ('b', 1, NULL, 'Mine'), ('c', NULL, 1, NULL), ('d', 1, NULL, NULL)").unwrap();
+        let s = Store::init(db, "x".into()).unwrap();
+        let layout = crate::layout::Layout::load(&s).unwrap();
+        assert_eq!(["a", "b", "c", "d", "e"].map(|x| (layout.place(x).project, layout.place(x).group)), [(Some(1), None), (Some(1), None), (Some(3), Some(1)), (Some(1), None), (Some(2), None)]);
+        let owner = |path: &str| s.db.query_row("SELECT project FROM folders WHERE path = ?", [path], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((owner("/one"), owner("/two")), (1, 1), "nothing that started in /two is left in its project, so the newest one decides");
+        let name: String = s.db.query_row("SELECT name FROM sessions WHERE session_id = 'b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Mine");
     }
 }

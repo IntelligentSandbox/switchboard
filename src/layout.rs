@@ -1,5 +1,5 @@
-//! How the user has arranged and named sessions: each is in a project, and optionally in a group inside it.
-//! Until it is moved, a session belongs to the project of its folder.
+//! How sessions are arranged and named: each is in a project, optionally in a group inside it, or unsorted.
+//! A new session joins the project that its folder belongs to. A folder belongs to one project at most.
 use crate::store::Store;
 use anyhow::{Result, bail};
 use rusqlite::OptionalExtension;
@@ -42,44 +42,31 @@ impl Key {
 }
 
 pub struct Layout {
-    folders: HashMap<String, i64>,
     groups: HashMap<i64, i64>,
-    /// Sessions the user has moved.
-    moved: HashMap<String, Place>,
+    /// Each session's own project or group.
+    own: HashMap<String, Place>,
     trashed: HashSet<String>,
 }
 
 impl Layout {
     pub fn load(store: &Store) -> Result<Self> {
-        let mut q = store.db.prepare_cached("SELECT path, id FROM projects WHERE path IS NOT NULL")?;
-        let folders = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut q = store.db.prepare_cached("SELECT id, project FROM session_groups")?;
         let groups = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut q = store.db.prepare_cached("SELECT session_id, project, group_id FROM sessions WHERE project IS NOT NULL OR group_id IS NOT NULL")?;
-        let moved = q.query_map([], |r| Ok((r.get(0)?, Place { project: r.get(1)?, group: r.get(2)? })))?.collect::<rusqlite::Result<_>>()?;
+        let own = q.query_map([], |r| Ok((r.get(0)?, Place { project: r.get(1)?, group: r.get(2)? })))?.collect::<rusqlite::Result<_>>()?;
         let mut q = store.db.prepare_cached("SELECT session_id FROM sessions WHERE trash_id IS NOT NULL")?;
         let trashed = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(Layout { folders, groups, moved, trashed })
+        Ok(Layout { groups, own, trashed })
     }
 
-    /// `folder` is the project path the events were recorded with.
-    pub fn place(&self, session: &str, folder: Option<&str>) -> Place {
-        let own = self.moved.get(session).copied().unwrap_or_default();
-        match own.group {
-            Some(g) => Place { project: self.groups.get(&g).copied(), group: Some(g) },
-            None => Place { project: own.project.or_else(|| self.folders.get(folder?).copied()), group: None },
-        }
+    /// Without a project, a session is unsorted.
+    pub fn place(&self, session: &str) -> Place {
+        let own = self.own.get(session).copied().unwrap_or_default();
+        Place { project: own.group.map_or(own.project, |g| self.groups.get(&g).copied()), group: own.group }
     }
 
     pub fn trashed(&self, session: &str) -> bool {
         self.trashed.contains(session)
-    }
-
-    /// Where a session is now, going by the folder it was last seen in.
-    pub fn of(&self, store: &Store, session: &str) -> Result<Place> {
-        let mut q = store.db.prepare_cached("SELECT project FROM events WHERE session_id = ? ORDER BY ts DESC, id DESC LIMIT 1")?;
-        let folder: Option<String> = q.query_row([session], |r| r.get(0)).optional()?.flatten();
-        Ok(self.place(session, folder.as_deref()))
     }
 }
 
@@ -94,30 +81,87 @@ pub fn members(store: &Store, key: &Key) -> Result<Vec<String>> {
     let layout = Layout::load(store)?;
     let mut out = vec![];
     for s in all_sessions(store)? {
-        if !layout.trashed(&s) && key.holds(&s, layout.of(store, &s)?) {
+        if !layout.trashed(&s) && key.holds(&s, layout.place(&s)) {
             out.push(s);
         }
     }
     Ok(out)
 }
 
-/// How many sessions something has, and how many of them were started in each folder.
-type Inside = (usize, BTreeMap<String, usize>);
+/// How many sessions something has. For each folder they were started in: how many, and the project that new ones
+/// started there join.
+type Inside = (usize, BTreeMap<String, (usize, Option<i64>)>);
 
 fn started_in(store: &Store) -> Result<HashMap<String, Inside>> {
     let layout = Layout::load(store)?;
+    let mut owner = store.db.prepare_cached("SELECT f.project FROM sessions s JOIN folders f ON f.path = s.folder WHERE s.session_id = ?")?;
     let mut out: HashMap<String, Inside> = HashMap::new();
     for s in all_sessions(store)?.iter().filter(|s| !layout.trashed(s)) {
-        let (at, dir) = (layout.of(store, s)?, crate::views::start_dir(store, s)?);
+        let (at, dir) = (layout.place(s), crate::views::start_dir(store, s)?);
+        let joins: Option<i64> = owner.query_row([s], |r| r.get(0)).optional()?;
         for key in [at.project.map(|p| format!("project:{p}")), at.group.map(|g| format!("group:{g}"))].into_iter().flatten() {
             let (n, dirs) = out.entry(key).or_default();
             *n += 1;
             if let Some(d) = &dir {
-                *dirs.entry(d.clone()).or_default() += 1;
+                dirs.entry(d.clone()).or_insert((0, joins)).0 += 1;
             }
         }
     }
     Ok(out)
+}
+
+/// Gives a session its place when its first event arrives: the project that its folder belongs to. For a folder
+/// without one, it stays unsorted, or gets a new project if the user wants that.
+pub fn launch(store: &Store, session: &str, folder: &str) -> Result<()> {
+    let mut q = store.db.prepare_cached("SELECT folder IS NOT NULL FROM sessions WHERE session_id = ?")?;
+    if q.query_row([session], |r| r.get(0)).optional()? == Some(true) {
+        return Ok(());
+    }
+    store.set_session(session, "folder", folder)?;
+    let mut project = owner(store, folder)?;
+    if project.is_none() && store.setting("auto_projects")?.as_deref() == Some("1") {
+        store.exec("INSERT INTO projects (path) VALUES (NULL)", &[])?;
+        project = Some(store.db.last_insert_rowid());
+        give(store, folder, project)?;
+    }
+    store.set_session(session, "project", project)
+}
+
+fn owner(store: &Store, folder: &str) -> Result<Option<i64>> {
+    Ok(store.db.prepare_cached("SELECT project FROM folders WHERE path = ?")?.query_row([folder], |r| r.get(0)).optional()?)
+}
+
+fn give(store: &Store, folder: &str, project: Option<i64>) -> Result<()> {
+    match project {
+        Some(p) => store.exec("INSERT INTO folders VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET project = ?2", &[&folder, &p])?,
+        None => store.exec("DELETE FROM folders WHERE path = ?", &[&folder])?,
+    };
+    Ok(())
+}
+
+/// After these sessions have moved, their folders follow. A folder stays with its project while any session started
+/// there is still in it. Otherwise it goes to the project with the newest one, or to none if all are unsorted.
+/// Returns the owners from before.
+fn follow(store: &Store, sessions: &[String]) -> Result<Vec<(String, Option<i64>)>> {
+    let mut before: Vec<(String, Option<i64>)> = vec![];
+    let mut folder = store.db.prepare_cached("SELECT folder FROM sessions WHERE session_id = ?")?;
+    let mut inside = store.db.prepare_cached(
+        "SELECT COALESCE(g.project, s.project) AS p FROM sessions s LEFT JOIN session_groups g ON g.id = s.group_id
+         WHERE s.folder = ? AND p IS NOT NULL ORDER BY (SELECT MIN(ts) FROM events e WHERE e.session_id = s.session_id) DESC",
+    )?;
+    for s in sessions {
+        let Some(path) = folder.query_row([s], |r| r.get::<_, Option<String>>(0)).optional()?.flatten() else { continue };
+        if before.iter().any(|(p, _)| *p == path) {
+            continue;
+        }
+        let old = owner(store, &path)?;
+        let now: Vec<i64> = inside.query_map([&path], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        if old.is_none_or(|p| !now.contains(&p)) {
+            give(store, &path, now.first().copied())?;
+        }
+        before.push((path, old));
+    }
+    Ok(before)
 }
 
 /// Projects and groups with the user's names for them, or a number.
@@ -126,7 +170,7 @@ pub fn names(store: &Store) -> Result<Value> {
     let inside = started_in(store)?;
     let more = |key: String, description: Option<String>| {
         let (sessions, dirs) = inside.get(&key).cloned().unwrap_or_default();
-        let folders: Vec<Value> = dirs.into_iter().map(|(path, n)| json!({"path": path, "sessions": n})).collect();
+        let folders: Vec<Value> = dirs.into_iter().map(|(path, (n, joins))| json!({"path": path, "sessions": n, "joins": joins})).collect();
         json!({"key": key, "description": description, "sessions": sessions, "folders": folders})
     };
     let with = |mut v: Value, rest: Value| {
@@ -204,16 +248,19 @@ pub struct Undo {
     sessions: Vec<(String, Option<i64>, Option<i64>)>,
     /// (group, project)
     groups: Vec<(i64, i64)>,
+    /// (folder, the project it belonged to)
+    #[serde(default)]
+    folders: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Moved {
-    /// The project or group that things are now in.
+    /// The project or group that things are now in, or "unsorted".
     pub into: String,
     pub undo: Undo,
 }
 
-/// Moves a session or a group. `to` is a key, "new" for a new project, or "apart" to break up a group.
+/// Moves a session or a group. `to` is a key, "new" for a new project, "unsorted" for none, or "apart" to break up a group.
 /// Dropping a session on another makes a group of the two, or joins the group it is in.
 pub fn shift(store: &Store, key: &Key, to: &str) -> Result<Moved> {
     store.atomic(|| {
@@ -226,14 +273,14 @@ pub fn shift(store: &Store, key: &Key, to: &str) -> Result<Moved> {
         };
         let mut undo = Undo::default();
         let mut put = |session: &str, to: Place| -> Result<()> {
-            let old = layout.moved.get(session).copied().unwrap_or_default();
+            let old = layout.own.get(session).copied().unwrap_or_default();
             undo.sessions.push((session.to_owned(), old.project, old.group));
             set(store, session, to)
         };
         let into = match (key, to, Key::parse(to)) {
             (Key::Session(s), _, _) if !known(store, s)? => bail!("that session no longer exists"),
             (Key::Session(s), _, Some(Key::Session(other))) if *s != other && known(store, &other)? => {
-                let there = layout.of(store, &other)?;
+                let there = layout.place(&other);
                 let group = match there.group {
                     Some(g) => g,
                     None => {
@@ -262,9 +309,13 @@ pub fn shift(store: &Store, key: &Key, to: &str) -> Result<Moved> {
                 put(s, Place { project: Some(p), group: None })?;
                 format!("project:{p}")
             }
+            (Key::Session(s), "unsorted", _) => {
+                put(s, Place::default())?;
+                "unsorted".into()
+            }
             (Key::Group(g), "apart", _) if layout.groups.contains_key(g) => {
                 let p = layout.groups[g];
-                for (s, _) in layout.moved.iter().filter(|(_, at)| at.group == Some(*g)) {
+                for (s, _) in layout.own.iter().filter(|(_, at)| at.group == Some(*g)) {
                     put(s, Place { project: Some(p), group: None })?;
                 }
                 format!("project:{p}")
@@ -281,9 +332,26 @@ pub fn shift(store: &Store, key: &Key, to: &str) -> Result<Moved> {
             }
             _ => bail!("that cannot be moved there"),
         };
+        let mut all: Vec<String> = undo.sessions.iter().map(|s| s.0.clone()).collect();
+        for (g, _) in &undo.groups {
+            all.extend(layout.own.iter().filter(|(_, at)| at.group == Some(*g)).map(|(s, _)| s.clone()));
+        }
+        undo.folders = follow(store, &all)?;
+        keep_named(store, &layout, &undo)?;
         settle_focus(store)?;
         Ok(Moved { into, undo })
     })
+}
+
+/// A project the user named stays when its last session leaves, until they delete it. `before` is the layout from before the move.
+fn keep_named(store: &Store, before: &Layout, moved: &Undo) -> Result<()> {
+    let left = moved.sessions.iter().filter_map(|(s, ..)| before.place(s).project).chain(moved.groups.iter().map(|g| g.1));
+    for p in left.collect::<HashSet<_>>() {
+        if members(store, &Key::Project(p))?.is_empty() {
+            store.exec("UPDATE projects SET kept = 1 WHERE id = ? AND name IS NOT NULL", &[&p])?;
+        }
+    }
+    Ok(())
 }
 
 /// Makes a group of these sessions, wherever they were before.
@@ -303,30 +371,40 @@ pub fn gather(store: &Store, project: &Key, sessions: &[String], name: &str) -> 
             if !known(store, s)? {
                 bail!("one of the sessions no longer exists");
             }
-            let old = layout.moved.get(s).copied().unwrap_or_default();
+            let old = layout.own.get(s).copied().unwrap_or_default();
             undo.sessions.push((s.clone(), old.project, old.group));
             set(store, s, Place { project: None, group: Some(group) })?;
         }
         rename(store, &Key::Group(group), name)?;
+        undo.folders = follow(store, sessions)?;
+        keep_named(store, &layout, &undo)?;
         settle_focus(store)?;
         Ok(Moved { into: format!("group:{group}"), undo })
     })
 }
 
-/// (project, x, y)
-pub type Position = (i64, f64, f64);
+/// (key, x, y)
+pub type Position = (String, f64, f64);
 
-/// Puts projects somewhere on the map. `clear` first sends all of them back to the automatic arrangement.
+/// Puts projects and unsorted sessions somewhere on the map. `clear` first sends all of them back to the automatic arrangement.
 /// Returns every position from before, so it can be undone.
 pub fn position(store: &Store, clear: bool, at: &[Position]) -> Result<Vec<Position>> {
     store.atomic(|| {
-        let mut q = store.db.prepare_cached("SELECT id, x, y FROM projects WHERE x IS NOT NULL AND y IS NOT NULL ORDER BY id")?;
+        let mut q = store.db.prepare_cached(
+            "SELECT 'project:' || id AS key, x, y FROM projects WHERE x IS NOT NULL AND y IS NOT NULL
+             UNION ALL SELECT 'session:' || session_id, x, y FROM sessions WHERE x IS NOT NULL AND y IS NOT NULL ORDER BY key",
+        )?;
         let before = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         if clear {
             store.exec("UPDATE projects SET x = NULL, y = NULL", &[])?;
+            store.exec("UPDATE sessions SET x = NULL, y = NULL", &[])?;
         }
-        for (id, x, y) in at {
-            store.exec("UPDATE projects SET x = ?, y = ? WHERE id = ?", &[x, y, id])?;
+        for (key, x, y) in at {
+            match Key::parse(key) {
+                Some(Key::Project(id)) => store.exec("UPDATE projects SET x = ?, y = ? WHERE id = ?", &[x, y, &id])?,
+                Some(Key::Session(s)) => store.exec("UPDATE sessions SET x = ?, y = ? WHERE session_id = ?", &[x, y, &s])?,
+                _ => bail!("only projects and sessions have a place on the map"),
+            };
         }
         Ok(before)
     })
@@ -339,6 +417,9 @@ pub fn restore(store: &Store, undo: &Undo) -> Result<()> {
         }
         for (group, project) in &undo.groups {
             store.exec("UPDATE session_groups SET project = ? WHERE id = ?", &[project, group])?;
+        }
+        for (folder, project) in &undo.folders {
+            give(store, folder, *project)?;
         }
         settle_focus(store)
     })
@@ -371,12 +452,12 @@ pub fn make_project(store: &Store, name: &str) -> Result<String> {
     })
 }
 
-/// Forgets empty groups and empty projects without a folder, unless the user made them or they are in the trash. This waits until something new is made,
+/// Forgets empty groups and empty projects that no folder belongs to, unless the user made them or they are in the trash. This waits until something new is made,
 /// so that undoing a move can still bring them back. `keep` is a project about to be used.
 pub fn tidy(store: &Store, keep: Option<i64>) -> Result<()> {
     store.exec("DELETE FROM session_groups WHERE id NOT IN (SELECT group_id FROM sessions WHERE group_id IS NOT NULL)", &[])?;
     store.exec(
-        "DELETE FROM projects WHERE path IS NULL AND NOT kept AND id IS NOT ?
+        "DELETE FROM projects WHERE NOT kept AND id IS NOT ? AND id NOT IN (SELECT project FROM folders)
          AND 'project:' || id NOT IN (SELECT key FROM trash) AND id NOT IN (SELECT project FROM session_groups)
          AND id NOT IN (SELECT project FROM sessions WHERE project IS NOT NULL)",
         &[&keep],
@@ -418,7 +499,7 @@ mod tests {
         s
     }
     fn at(s: &Store, id: &str) -> (Option<i64>, Option<i64>) {
-        let p = Layout::load(s).unwrap().of(s, id).unwrap();
+        let p = Layout::load(s).unwrap().place(id);
         (p.project, p.group)
     }
     fn go(s: &Store, key: &str, to: &str) -> Moved {
@@ -428,7 +509,7 @@ mod tests {
     #[test]
     fn sessions_group_and_groups_move_between_projects() {
         let s = three();
-        assert_eq!((at(&s, "a"), at(&s, "c")), ((Some(1), None), (Some(2), None)), "the folder decides until it is moved");
+        assert_eq!((at(&s, "a"), at(&s, "c")), ((Some(1), None), (Some(2), None)), "the folder decides where it starts");
         assert_eq!(go(&s, "session:c", "session:a").into, "group:1");
         assert_eq!((at(&s, "a"), at(&s, "c")), ((Some(1), Some(1)), (Some(1), Some(1))), "both are in the target's project");
         go(&s, "session:b", "session:c");
@@ -439,8 +520,8 @@ mod tests {
         go(&s, "group:1", "apart");
         assert_eq!(["a", "b", "c"].map(|x| at(&s, x)), [(Some(2), None); 3], "and stay in its project when it is broken up");
         assert_eq!(go(&s, "session:a", "new").into, "project:3");
-        go(&s, "session:a", "project:1");
-        assert_eq!(at(&s, "a"), (Some(1), None));
+        go(&s, "session:a", "project:2");
+        assert_eq!(at(&s, "a"), (Some(2), None));
     }
 
     #[test]
@@ -449,12 +530,54 @@ mod tests {
         let before = |s: &Store| ["a", "b", "c"].map(|x| at(s, x));
         go(&s, "session:b", "session:a");
         let start = before(&s);
-        for (key, to) in [("session:c", "session:a"), ("session:a", "project:2"), ("group:1", "new"), ("group:1", "project:2"), ("group:1", "apart"), ("session:c", "new")] {
+        for (key, to) in [("session:c", "session:a"), ("session:a", "project:2"), ("group:1", "new"), ("group:1", "project:2"), ("group:1", "apart"), ("session:c", "new"), ("session:a", "unsorted")] {
             let m = go(&s, key, to);
             assert_ne!(before(&s), start, "{key} to {to} did something");
             restore(&s, &m.undo).unwrap();
             assert_eq!(before(&s), start, "{key} to {to}");
         }
+    }
+
+    #[test]
+    fn new_sessions_join_the_project_of_their_folder_or_stay_unsorted() {
+        let mut s = three();
+        s.set("auto_projects", "0").unwrap();
+        waiting(&mut s, "d", "/new", "make", 5000);
+        waiting(&mut s, "e", "/one", "make", 6000);
+        assert_eq!((at(&s, "d"), at(&s, "e")), ((None, None), (Some(1), None)), "only the new folder is unsorted");
+        s.set("auto_projects", "1").unwrap();
+        waiting(&mut s, "d", "/new", "make", 7000);
+        assert_eq!(at(&s, "d"), (None, None), "the setting does not move a session that is already there");
+
+        // Its folder goes along, so one project can have several.
+        let m = go(&s, "session:d", "project:1");
+        waiting(&mut s, "f", "/new", "make", 8000);
+        waiting(&mut s, "g", "/one", "make", 9000);
+        assert_eq!((at(&s, "f"), at(&s, "g")), ((Some(1), None), (Some(1), None)));
+        restore(&s, &m.undo).unwrap();
+        assert_eq!(owner(&s, "/new").unwrap(), None, "undo gives the folder back too");
+
+        assert_eq!(go(&s, "session:a", "unsorted").into, "unsorted");
+        assert_eq!((at(&s, "a"), owner(&s, "/one").unwrap()), ((None, None), Some(1)), "others from its folder are still in the project");
+        go(&s, "session:c", "unsorted");
+        s.set("auto_projects", "0").unwrap();
+        waiting(&mut s, "h", "/two", "make", 10_000);
+        assert_eq!(at(&s, "h"), (None, None), "nothing from its folder is left in the project");
+        go(&s, "session:c", "session:h");
+        assert!(at(&s, "c").0.is_some() && at(&s, "c") == at(&s, "h"), "two unsorted ones make a group in a new project");
+        assert!(shift(&s, &Key::parse("group:1").unwrap(), "unsorted").is_err());
+    }
+
+    #[test]
+    fn a_named_project_stays_when_its_last_session_leaves() {
+        let s = three();
+        rename(&s, &Key::Project(2), "Infra").unwrap();
+        go(&s, "session:c", "unsorted");
+        go(&s, "session:a", "unsorted");
+        go(&s, "session:b", "unsorted");
+        tidy(&s, None).unwrap();
+        let left = names(&s).unwrap()["projects"].clone();
+        assert_eq!((left.as_array().unwrap().len(), &left[0]["name"], &left[0]["kept"]), (1, &json!("Infra"), &json!(true)), "the unnamed one is gone");
     }
 
     #[test]
@@ -477,14 +600,17 @@ mod tests {
     }
 
     #[test]
-    fn projects_can_be_placed_and_tidied() {
+    fn projects_and_sessions_can_be_placed_and_tidied() {
         let s = three();
+        let at = |list: &[(&str, f64, f64)]| list.iter().map(|(k, x, y)| (k.to_string(), *x, *y)).collect::<Vec<Position>>();
         assert_eq!(names(&s).unwrap()["projects"][0]["at"], json!(null));
-        assert!(position(&s, false, &[(1, 10.0, 20.5), (2, -30.0, 0.0), (9, 1.0, 1.0)]).unwrap().is_empty());
+        assert!(position(&s, false, &at(&[("project:1", 10.0, 20.5), ("session:a", -30.0, 0.0), ("project:9", 1.0, 1.0), ("session:gone", 1.0, 1.0)])).unwrap().is_empty());
         assert_eq!(names(&s).unwrap()["projects"][0]["at"], json!([10.0, 20.5]));
-        assert_eq!(position(&s, false, &[(1, 0.0, 0.0)]).unwrap(), [(1, 10.0, 20.5), (2, -30.0, 0.0)]);
+        assert_eq!(crate::views::user_state(&s, "a").unwrap().at, Some((-30.0, 0.0)));
+        assert!(position(&s, false, &at(&[("project:1", 5.0, 5.0), ("group:1", 0.0, 0.0)])).is_err());
+        assert_eq!(position(&s, false, &at(&[("project:1", 0.0, 0.0)])).unwrap(), at(&[("project:1", 10.0, 20.5), ("session:a", -30.0, 0.0)]));
         let before = position(&s, true, &[]).unwrap();
-        assert_eq!(names(&s).unwrap()["projects"][1]["at"], json!(null));
+        assert_eq!((&names(&s).unwrap()["projects"][0]["at"], crate::views::user_state(&s, "a").unwrap().at), (&json!(null), None));
         position(&s, true, &before).unwrap();
         assert_eq!(position(&s, true, &[]).unwrap(), before, "tidying can be undone");
     }
@@ -514,7 +640,7 @@ mod tests {
         tidy(&s, None).unwrap();
         let n = names(&s).unwrap();
         assert_eq!(n["groups"].as_array().unwrap().len(), 1);
-        assert_eq!(n["projects"].as_array().unwrap().len(), 2, "the made project is gone, the folders stay");
+        assert_eq!(n["projects"].as_array().unwrap().len(), 2, "the empty project is gone");
     }
 
     #[test]
@@ -545,9 +671,9 @@ mod tests {
     fn folders_come_from_the_sessions_inside() {
         let s = three();
         let get = |s: &Store| names(s).unwrap()["projects"][0].clone();
-        assert_eq!((&get(&s)["sessions"], &get(&s)["folders"]), (&json!(2), &json!([{"path": "/one", "sessions": 2}])));
+        assert_eq!((&get(&s)["sessions"], &get(&s)["folders"]), (&json!(2), &json!([{"path": "/one", "sessions": 2, "joins": 1}])));
         go(&s, "session:c", "project:1");
-        assert_eq!(get(&s)["folders"], json!([{"path": "/one", "sessions": 2}, {"path": "/two", "sessions": 1}]));
+        assert_eq!(get(&s)["folders"], json!([{"path": "/one", "sessions": 2, "joins": 1}, {"path": "/two", "sessions": 1, "joins": 1}]));
         assert_eq!(names(&s).unwrap()["projects"][1]["folders"], json!([]));
 
         assert!(describe(&s, &Key::Project(1), " Checkout and taxes ").unwrap());

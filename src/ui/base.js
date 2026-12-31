@@ -26,6 +26,7 @@ const PATHS = {
   check: "M5 12.5l4.5 4.5L19 7.5",
   spark: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18",
   pause: "M9 6v12M15 6v12",
+  power: "M12 3.5V12M7.5 6.5a7.5 7.5 0 1 0 9 0",
   moon: "M19 14a8 8 0 1 1-9-10 6.5 6.5 0 0 0 9 10",
   eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5",
   hide: "M3 3l18 18M10 5.7A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.7M6.5 7.3A17 17 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-1M10 10.3a2.5 2.5 0 0 0 3.6 3.5",
@@ -103,10 +104,11 @@ export function setNames({ projects, groups }) {
 }
 /** Where the user put a project on the map, or null if it is arranged automatically. */
 export const position = (key) => names.get(key)?.at || null;
-export const anyPlaced = () => [...names.values()].some((x) => x.at);
 export const known = (key) => names.has(key);
+/** Where sessions without a project are. It cannot be named, focused or moved. */
+export const UNSORTED = "unsorted";
 /** The user's name for a project or group, or "Project N". */
-export const name = (key) => names.get(key)?.name || "No project";
+export const name = (key) => names.get(key)?.name || (key === UNSORTED ? "Unsorted" : "No project");
 /** A project the user made, which stays while it is empty. */
 export const kept = (key) => !!names.get(key)?.kept;
 export const renamed = (key) => !!names.get(key)?.renamed;
@@ -128,7 +130,7 @@ export const size = (key) => names.get(key)?.sessions || 0;
 /** What to say about a session on hover: the full request if `shown` cuts it short, and where it was started. */
 export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.goal, n.cwd && `Started in ${n.cwd}`].filter(Boolean).join("\n\n");
 export const kindOf = (key) => key.split(":")[0];
-export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: "project:" + n.project });
+export const keysOf = (n) => ({ session: "session:" + n.session_id, group: n.group ? "group:" + n.group : null, project: n.project ? "project:" + n.project : UNSORTED });
 export const inside = (key, n) => Object.values(keysOf(n)).includes(key);
 /** Whether the focus leaves a session alone. Without a focus, nothing is held back. */
 export const inFocus = (focus, n) => !focus.length || focus.some((key) => inside(key, n));
@@ -189,7 +191,7 @@ export const STATUS = {
   working: { label: "Working", icon: "spark", tone: "busy", hint: "The agent is busy and needs nothing from you" },
   interrupted: { label: "Paused by you", icon: "pause", tone: "calm", hint: "You stopped the agent. It waits for your next prompt" },
   quiet: { label: "Idle", icon: "moon", tone: "calm", hint: "Nothing is running and nothing is waiting" },
-  ended: { label: "Closed", icon: "x", tone: "calm", hint: "This session was closed" },
+  ended: { label: "Closed", icon: "power", tone: "calm", hint: "This session was closed" },
 };
 export const statusOf = (kind, level) => (kind === "approval" && level === "critical" ? { label: "Critical approval", icon: "shield", tone: "critical", hint: "The agent wants to do something that is hard to undo. Check it before you answer in the terminal" } : STATUS[kind] || STATUS.quiet);
 
@@ -230,7 +232,7 @@ export function describe(e) {
     case "context_compacted": return { icon: "layers", verb: "Context compacted", text: d.trigger === "manual" ? "by you" : "automatically" };
     case "instructions_loaded": return { icon: "book", verb: "Loaded", text: base(d.path) };
     case "session_start": return { icon: "dot", verb: "Session started", text: "" };
-    case "session_end": return { icon: "x", verb: "Session closed", text: "" };
+    case "session_end": return { icon: "power", verb: "Session closed", text: "" };
     default: return { icon: "dot", verb: e.kind.replaceAll("_", " "), text: e.summary };
   }
 }
