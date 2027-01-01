@@ -149,6 +149,7 @@ pub fn purge(store: &Store, now: i64) -> Result<usize> {
     let due: Vec<(i64, String)> = q.query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     // One that fails must not keep the others from being erased.
     let failed = due.iter().filter_map(|(id, key)| store.atomic(|| erase(store, *id, key)).err()).last();
+    crate::changes::purge(store, now)?;
     store.empty_log()?;
     failed.map_or(Ok(due.len()), Err)
 }

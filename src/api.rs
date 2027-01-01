@@ -3,7 +3,7 @@ use crate::daemon::{App, now, rulesets};
 use crate::event::Level;
 use crate::layout::{self, Key};
 use crate::risk::{Changes, Own, Rulesets, SetChange};
-use crate::{adapter, archive, attention, trash, views};
+use crate::{adapter, archive, attention, changes, trash, views};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -56,9 +56,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/inbox", get(inbox))
         .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all)?))))
         .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store())?))))
-        .route("/sessions/{id}/card", get(async |State(a): Ctx, Path(id): Path<String>| found(views::card(&a.store(), &id, now())?)))
+        .route("/sessions/{id}/card", get(card))
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
         .route("/sessions/{id}/timeline", get(timeline))
+        .route("/sessions/{id}/changes", get(what_changed))
+        .route("/blobs/{hash}", get(blob))
         .route("/sessions/{id}/open", post(open))
         .route("/sessions/{id}/note", post(note))
         .route("/events/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(views::event(&a.store(), id)?)))
@@ -97,6 +99,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
         .route("/markdown.js", get(|| async { file(JS, ui!("markdown.js")) }))
+        .route("/changes.js", get(|| async { file(JS, ui!("changes.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
@@ -151,6 +154,41 @@ async fn timeline(State(a): Ctx, Path(id): Path<String>, Query(f): Query<views::
 fn changed(a: &App, session: Option<&str>) -> Reply {
     let _ = a.updates.send(json!({"type": "change", "session_id": session}));
     Ok(Json(json!({"ok": true})))
+}
+
+async fn card(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let card = tokio::task::spawn_blocking(move || {
+        let store = a.store();
+        let Some(card) = views::card(&store, &id, now())? else { return anyhow::Ok(None) };
+        let found = changes::load(&store, &id, card.last_reviewed.unwrap_or(0), None)?;
+        drop(store); // comparing versions can take a moment
+        let mut v = serde_json::to_value(card)?;
+        v["changed"] = changes::brief(found);
+        Ok(Some(v))
+    });
+    found(card.await??)
+}
+
+#[derive(Deserialize)]
+struct Changed {
+    #[serde(default)]
+    since: i64,
+    call: Option<i64>,
+}
+
+async fn what_changed(State(a): Ctx, Path(id): Path<String>, Query(c): Query<Changed>) -> Reply {
+    let found = tokio::task::spawn_blocking(move || {
+        let found = changes::load(&a.store(), &id, c.since, c.call)?;
+        anyhow::Ok(changes::show(found))
+    });
+    found.await?.map(Json).map_err(Into::into)
+}
+
+/// A kept version of a file. It is the agent's, so the browser must never run or show it by itself.
+async fn blob(State(a): Ctx, Path(hash): Path<String>) -> Result<Response, Fail> {
+    let Some(body) = changes::blob(&a.store(), &hash)? else { return Err(Fail(StatusCode::NOT_FOUND, "no longer kept".into())) };
+    let headers = [(header::CONTENT_TYPE, "application/octet-stream"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_DISPOSITION, "attachment"), (header::CACHE_CONTROL, "no-store")];
+    Ok((headers, body).into_response())
 }
 
 async fn open(State(a): Ctx, Path(id): Path<String>) -> Reply {

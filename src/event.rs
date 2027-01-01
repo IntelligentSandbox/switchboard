@@ -97,7 +97,7 @@ pub struct Draft {
     pub cwd: Option<String>,
     /// Harness-neutral extras the views need, such as `command`, `path` or `question`.
     pub detail: Value,
-    /// What the risk rules look at. Not stored.
+    /// What the risk rules look at, and the files to compare. Not stored.
     pub action: Option<ToolAction>,
 }
 

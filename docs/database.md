@@ -1,6 +1,6 @@
 # The database
 
-Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 12. The schema itself is in `src/store.rs`.
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 13. The schema itself is in `src/store.rs`.
 
 There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
 
@@ -8,6 +8,8 @@ There are two kinds of data: **what the agents did**, which is only ever added, 
 erDiagram
     raw ||--o{ events : "is the source of"
     sessions |o--o{ events : "arranges"
+    events ||--o{ blob_refs : "needs"
+    blobs ||--o{ blob_refs : "is needed by"
     projects |o--o{ session_groups : "contains"
     session_groups |o--o{ sessions : "contains"
     projects |o--o{ sessions : "contains"
@@ -27,6 +29,11 @@ Times are Unix milliseconds. Yes/no values are 1 or 0. A session's id is the one
 | `texts` | One message the agent wrote | Arrives in pieces, which are joined as they come in |
 | `stated` | The reason the agent gave for one tool call | Copied from the agent's own transcript |
 | `rechecked` | The new risk of a waiting request, after you changed the rules | Kept apart because events never change |
+
+| `blobs` | One version of a file that an agent changed | Stored once per content, under its SHA-256. Known secret formats are removed first |
+| `blob_refs` | One event that needs a version | Deleted after 30 days. A version that nothing needs is deleted too |
+
+A `code_changed` or `artifact_saved` event lists the files that one call changed, each with the hash of its contents before and after. The list stays when the versions are gone.
 
 The main columns of `events`:
 

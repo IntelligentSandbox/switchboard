@@ -511,6 +511,72 @@ fn a_codex_transcript_is_followed() {
     wait("the failed model", &|| d.get("/api/v1/inbox")["items"][0]["kind"] == "failure");
 }
 
+/// From a changed function to the call and prompt behind it, and back. The edits start as soon as the hook returns,
+/// as an agent's would.
+#[test]
+fn changed_functions_lead_to_their_call_and_prompt() {
+    let home = TempDir::new().unwrap();
+    let repo = home.path().join("w");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap().success());
+    let code = |n: u32| format!("pub fn size() -> u32 {{\n    {n}\n}}\n\n#[test]\nfn works() {{\n    assert!(size() < 1000);\n}}\n");
+    fs::write(repo.join("src/lib.rs"), code(0)).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "start"]);
+    let d = Daemon::start(home.path());
+    let send = |event: &str, prompt: &str, extra: Value| {
+        let mut extra = extra;
+        extra["cwd"] = json!(repo);
+        extra["prompt_id"] = json!(prompt);
+        silent(&hook(home.path(), &payload("s", event, extra)).0);
+    };
+    let file = repo.join("src/lib.rs");
+    const ROUNDS: u32 = 20;
+    for n in 1..=ROUNDS {
+        let id = format!("edit{n}");
+        let input = json!({"file_path": file, "old_string": "x", "new_string": n.to_string()});
+        send("UserPromptSubmit", &id, json!({"prompt": format!("make it {n}")}));
+        send("PreToolUse", &id, json!({"tool_name": "Edit", "tool_use_id": id, "tool_input": input}));
+        fs::write(&file, code(n)).unwrap();
+        send("PostToolUse", &id, json!({"tool_name": "Edit", "tool_use_id": id, "tool_input": input, "tool_response": {}}));
+    }
+    // A command that nobody could tell from its text, which also makes a file.
+    let input = json!({"command": "./tool"});
+    send("UserPromptSubmit", "run", json!({"prompt": "run the tool"}));
+    send("PreToolUse", "run", json!({"tool_name": "Bash", "tool_use_id": "run", "tool_input": input}));
+    fs::write(&file, code(ROUNDS).replace("#[test]\nfn works() {\n    assert!(size() < 1000);\n}\n", "")).unwrap();
+    fs::write(repo.join("made.txt"), "x").unwrap();
+    send("PostToolUse", "run", json!({"tool_name": "Bash", "tool_use_id": "run", "tool_input": input, "tool_response": {}}));
+
+    let v = d.until("/api/v1/sessions/s/changes", |v| v["calls"].as_array().unwrap().len() == ROUNDS as usize + 1);
+    let prompt = |i: &Value| v["calls"][i.as_u64().unwrap() as usize]["prompt"]["text"].clone();
+    let lib = v["files"].as_array().unwrap().iter().find(|f| f["name"] == "src/lib.rs").unwrap();
+    let size = lib["entities"].as_array().unwrap().iter().find(|e| e["name"] == "size").unwrap();
+    assert_eq!((size["by"].as_array().unwrap().len(), prompt(&size["by"][0])), (ROUNDS as usize, json!(format!("make it {ROUNDS}"))));
+    assert_eq!(lib["gap"], false);
+    assert_eq!(lib["unsure"], Value::Null, "an edit was not read in time");
+    let test = lib["entities"].as_array().unwrap().iter().find(|e| e["name"] == "works").unwrap();
+    assert_eq!((&test["flags"][0]["flag"], prompt(&test["by"][0])), (&json!("test_removed"), json!("run the tool")));
+    assert!(v["files"].as_array().unwrap().iter().any(|f| f["name"] == "made.txt" && f["status"] == "added"));
+
+    // And back: the command in the timeline says what it changed, and can be found by the function's name.
+    let t = d.get("/api/v1/sessions/s/timeline?q=works&preset=changes");
+    let rows: Vec<&Value> = t["turns"].as_array().unwrap().iter().flat_map(|t| t["rows"].as_array().unwrap()).collect();
+    assert_eq!(rows.len(), 1, "{t:#}");
+    assert_eq!((&rows[0]["event"]["detail"]["command"], &rows[0]["changed"][0]["files"].as_array().unwrap().len()), (&json!("./tool"), &2));
+    let one = d.get(&format!("/api/v1/sessions/s/changes?call={}", rows[0]["changed"][0]["id"]));
+    assert_eq!(one["files"].as_array().unwrap().len(), 2);
+    let card = d.get("/api/v1/sessions/s/card");
+    assert_eq!(card["changed"]["files"].as_array().unwrap().len(), 2);
+
+    // Versions are only served to the page, and never as something a browser would show.
+    let path = format!("/api/v1/blobs/{}", lib["after"].as_str().unwrap());
+    assert_eq!(d.request("GET", &path, &[]).0, 401);
+    let (status, body) = d.request("GET", &path, &[("Authorization", &format!("Bearer {}", d.token))]);
+    assert!(status == 200 && body.contains("pub fn size"));
+}
+
 #[test]
 fn install_asks_first() {
     let home = TempDir::new().unwrap();

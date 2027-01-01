@@ -4,16 +4,18 @@ use crate::adapter::Source;
 use crate::ingest::Ingest;
 use crate::paths::{self, Paths};
 use crate::risk::{Rules, Rulesets};
+use crate::snapshot::{Call, Look, Named, Reads, Tracker};
 use crate::store::Store;
-use crate::{api, archive, attention, trash, views};
+use crate::{api, archive, attention, changes, trash, views};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use futures_util::stream::{self, StreamExt};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::broadcast;
@@ -23,6 +25,8 @@ const MAX_MESSAGE: u64 = 64 << 20;
 const TRANSCRIPT_TAIL: u64 = 8 << 20;
 /// A watched transcript that has not grown for this long is left alone until its session's next hook.
 const FOLLOW_FOR: i64 = 3_600_000;
+/// The shim gives up after 250 ms, so a message that takes longer than this will never be complete.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "macos")]
 type ModeT = u16;
@@ -34,6 +38,8 @@ pub struct App {
     ingest: Mutex<Ingest>,
     /// Transcripts being watched, by path.
     following: Mutex<HashMap<String, Follow>>,
+    /// To the thread that looks for changed files.
+    looks: mpsc::Sender<Job>,
     pub updates: broadcast::Sender<Value>,
     pub token: String,
     pub port: u16,
@@ -50,6 +56,14 @@ struct Follow {
     grew: i64,
 }
 
+/// Work for the thread that looks for changed files. One thread does all of it in order, because what a call changed
+/// depends on what came before.
+enum Job {
+    Start(Call, Named),
+    End { session: String, call: String, after: Named, ts: i64, raw: i64 },
+    Other(Look),
+}
+
 /// A message on the socket. Out-of-tree event sources use the same format.
 #[derive(Deserialize)]
 struct Message {
@@ -59,6 +73,23 @@ struct Message {
     harness: String,
     ts: i64,
     payload: Value,
+}
+
+/// Reads a message, and the files that its tool call names. The agent waits until the connection closes, so these are
+/// the files just before or just after the call.
+async fn receive(conn: &mut UnixStream, home: &std::path::Path, reads: &Reads) -> Result<Option<(Message, Named)>> {
+    let mut buf = vec![];
+    // One that never finishes must not hold up the others.
+    tokio::time::timeout(READ_TIMEOUT, conn.take(MAX_MESSAGE).read_to_end(&mut buf)).await??;
+    if buf.is_empty() {
+        return Ok(None); // someone only asked whether the daemon is running
+    }
+    let m: Message = serde_json::from_slice(&buf).context("bad message")?;
+    if m.v != SCHEMA_VERSION || m.kind != "hook" {
+        bail!("unsupported message: version {}, type {}", m.v, m.kind);
+    }
+    let named = reads.named(&crate::ingest::named_files(&m.harness, &m.payload, home), m.ts);
+    Ok(Some((m, named)))
 }
 
 pub fn now() -> i64 {
@@ -112,14 +143,11 @@ impl App {
         Ok(())
     }
 
-    fn message(self: &Arc<Self>, bytes: &[u8]) -> Result<()> {
-        let m: Message = serde_json::from_slice(bytes).context("bad message")?;
-        if m.v != SCHEMA_VERSION || m.kind != "hook" {
-            bail!("unsupported message: version {}, type {}", m.v, m.kind);
-        }
+    fn message(self: &Arc<Self>, m: Message, named: Named) -> Result<()> {
         let mut ingest = self.ingest();
         let mut store = self.store();
         let out = ingest.payload(&mut store, &m.harness, m.ts, m.payload)?;
+        self.look(out.looks, named);
         if let (Some(session), true) = (&out.session_id, out.user_acted) {
             attention::acted(&store, session, m.ts)?;
         }
@@ -145,6 +173,48 @@ impl App {
         Ok(())
     }
 
+    /// Passes looks on to their thread. `named` holds the files of the call they are about.
+    fn look(&self, looks: Vec<Look>, mut named: Named) {
+        for look in looks {
+            let _ = self.looks.send(match look {
+                Look::Start(call) => Job::Start(call, std::mem::take(&mut named)),
+                Look::End { session, call, ts, raw } => Job::End { after: std::mem::take(&mut named), session, call, ts, raw },
+                other => Job::Other(other),
+            });
+        }
+    }
+
+    /// Does one job, and records what it finds.
+    fn changed(&self, tracker: &mut Tracker, job: Job) -> Result<()> {
+        let (session, calls, ts, raw, reported) = match job {
+            Job::Start(call, named) => {
+                tracker.start(call, named);
+                return Ok(());
+            }
+            Job::End { session, call, after, ts, raw } => (session, vec![(call, after)], ts, raw, true),
+            Job::Other(Look::Stopped { session, agent, ts, raw }) => {
+                let calls = tracker.open(&session, &agent).into_iter().map(|c| (c, Named::default())).collect();
+                (session, calls, ts, raw, false)
+            }
+            Job::Other(Look::Drop { session, call }) => {
+                tracker.cancel(&session, &call);
+                return Ok(());
+            }
+            Job::Other(Look::Turn { root, ts }) => {
+                tracker.turn(&root, ts);
+                return Ok(());
+            }
+            Job::Other(_) => return Ok(()),
+        };
+        for (call, after) in calls {
+            let Some((start, found, more)) = tracker.end(&session, &call, after, ts, reported) else { continue };
+            if changes::record(&self.store(), start, ts, raw, found, more)? {
+                let _ = self.updates.send(json!({"type": "change", "session_id": session}));
+            }
+        }
+        Ok(())
+    }
+
     fn transcript(&self, harness: &str, from: &Source) -> Result<()> {
         self.read_transcript(harness, from, 0)?;
         if from.agent_id.is_none() && self.store().setting("archive_all")?.as_deref() == Some("1") {
@@ -165,7 +235,9 @@ impl App {
         let mut buf = vec![];
         f.read_to_end(&mut buf)?;
         let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        self.ingest().transcript(&self.store(), harness, from, &String::from_utf8_lossy(&buf))?;
+        let mut ingest = self.ingest();
+        let out = ingest.transcript(&self.store(), harness, from, &String::from_utf8_lossy(&buf))?;
+        self.look(out.looks, Named::default());
         Ok(start + whole as u64)
     }
 
@@ -255,10 +327,12 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let port = web.local_addr()?.port();
     let store = Store::open(&paths.db(), paths.secret("host_id")?)?;
     let rules = Rules::load(&paths.rules(), rulesets(&store)?.changes(), &home)?;
+    let (looks, jobs) = mpsc::channel();
     let app = Arc::new(App {
         store: Mutex::new(store),
         ingest: Mutex::new(Ingest::new(rules, home.clone())),
         following: Mutex::default(),
+        looks,
         updates: broadcast::channel(256).0,
         token: paths.secret("token")?,
         port,
@@ -271,6 +345,16 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     paths::write_private(&paths.pid(), std::process::id().to_string().as_bytes())?;
     println!("Switchboard is running. Open the page with: sb open"); // without the token, since this is logged
 
+    let mut tracker = Tracker::default();
+    let seen = tracker.reads.clone();
+    let looker = app.clone();
+    std::thread::spawn(move || {
+        for job in jobs {
+            if let Err(e) = looker.changed(&mut tracker, job) {
+                eprintln!("sb: could not record what a call changed: {e:#}");
+            }
+        }
+    });
     let ticker = app.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(5));
@@ -303,22 +387,28 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     });
     let receiver = app.clone();
     tokio::spawn(async move {
-        loop {
-            match events.accept().await {
-                Ok((conn, _)) => {
-                    let app = receiver.clone();
-                    tokio::spawn(async move {
-                        let mut buf = vec![];
-                        let read = conn.take(MAX_MESSAGE).read_to_end(&mut buf).await;
-                        if let Err(e) = read.map_err(Into::into).and_then(|_| app.message(&buf)) {
-                            eprintln!("sb: dropped an event: {e:#}");
-                        }
-                    });
+        // Messages arrive at the same time but are handled in order. Otherwise a call could end before it started.
+        let connections = stream::unfold(events, async |events| {
+            loop {
+                match events.accept().await {
+                    Ok((conn, _)) => return Some((conn, events)),
+                    Err(e) => {
+                        eprintln!("sb: socket: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
-                Err(e) => {
-                    eprintln!("sb: socket: {e}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
+            }
+        });
+        let read = async |mut conn: UnixStream| receive(&mut conn, &receiver.home, &seen).await;
+        let mut messages = std::pin::pin!(connections.map(read).buffered(64));
+        while let Some(message) = messages.next().await {
+            let app = receiver.clone();
+            let done = tokio::task::spawn_blocking(move || match message? {
+                Some((m, named)) => app.message(m, named),
+                None => Ok(()),
+            });
+            if let Ok(Err(e)) = done.await {
+                eprintln!("sb: dropped an event: {e:#}");
             }
         }
     });

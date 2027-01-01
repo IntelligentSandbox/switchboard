@@ -1,5 +1,6 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
 import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
+import { changedBy, changes as diffs, flagChips, partName, partUrl } from "./changes.js";
 import { drawLine } from "./line.js";
 import { formatting, words } from "./markdown.js";
 
@@ -73,8 +74,8 @@ function did(counts) {
 function tile(id, key, ico, label, lines, preset, tone) {
   const n = lines.shown.length + lines.more;
   const isOpen = open.has(id + key) && n > 0;
-  return { has: n > 0, list: isOpen && h("ul", { className: "lines" }, lines.shown.map((l) => h("li", {}, h("a", { href: sessionUrl(id, "timeline", { focus: l.events.at(-1) }), title: l.text }, l.text), l.events.length > 1 && h("span", { className: "dim" }, ` ×${l.events.length}`))),
-      lines.more > 0 && h("li", {}, h("a", { href: sessionUrl(id, "timeline", preset) }, `${lines.more} earlier`))),
+  return { has: n > 0, list: isOpen && h("ul", { className: "lines" }, lines.shown.map((l) => h("li", {}, h("a", { href: l.url || sessionUrl(id, "timeline", { focus: l.events.at(-1) }), title: [l.text, ...(l.parts || []).map(partName)].join("\n") }, l.text), l.parts?.length > 0 && h("span", { className: "dim" }, " · ", l.parts.map(partName).join(", ")), l.events.length > 1 && h("span", { className: "dim" }, ` ×${l.events.length}`))),
+      lines.more > 0 && h("li", {}, h("a", { href: preset ? sessionUrl(id, "timeline", preset) : sessionUrl(id, "changes") }, preset ? `${lines.more} earlier` : `${lines.more} more`))),
     el: h("button", { className: "stat" + (n && tone ? " " + tone : ""), disabled: !n, "aria-expanded": String(isOpen), onclick: () => { for (const k of ["files", "fails", "yours"]) if (k !== key) open.delete(id + k); isOpen ? open.delete(id + key) : open.add(id + key); context.refresh(); } },
       icon(ico), h("strong", {}, n), h("span", {}, label)) };
 }
@@ -82,26 +83,32 @@ function tile(id, key, ico, label, lines, preset, tone) {
 // ---------- the card ----------
 
 /** What happened since the user last marked the session reviewed, or one clear statement that nothing did. */
-function changes(c, tiles) {
+function changes(id, c, tiles) {
   const seen = c.last_reviewed;
+  const flagged = c.changed.files.flatMap((f) => f.flags);
   if (!c.actions && !tiles.some((t) => t.has)) {
     return h("section", { className: "since none" }, h("span", { className: "tile small done" }, icon("check")),
       h("div", {}, h("strong", {}, seen ? "Nothing new since you last reviewed" : "Nothing has happened yet"), seen && h("div", { className: "dim small" }, `You marked this reviewed ${since(seen)}`)));
   }
   return h("section", { className: "since" },
     h("div", { className: "since-head" }, icon("eye"), h("strong", {}, seen ? "Since you last reviewed" : "So far"), h("span", { className: "when", title: seen ? "When you last pressed Mark reviewed" : "This starts over each time you press Mark reviewed" }, seen ? since(seen) : "not reviewed yet")),
-    h("div", { className: "stats" }, tiles.map((t) => t.el)), tiles.find((t) => t.list)?.list, did(c.counts),
+    h("div", { className: "stats" }, tiles.map((t) => t.el)), tiles.find((t) => t.list)?.list, flagged.length > 0 && h("a", { className: "flagged", href: sessionUrl(id, "changes"), title: "See what changed there" }, flagChips(flagged, true)), c.changed.saved > 0 && h("p", { className: "small" }, h("a", { href: sessionUrl(id, "changes"), title: "Notes, pictures and other files it wrote outside the project" }, count(c.changed.saved, "saved file"))), did(c.counts),
     c.fixed > 0 && h("p", { className: "dim small" }, `${count(c.fixed, "failure")} later passed and ${c.fixed === 1 ? "is" : "are"} not counted.`));
 }
 
 async function now(id, query, c) {
-  const files = tile(id, "files", "pencil", c.files.shown.length + c.files.more === 1 ? "file edited" : "files edited", c.files, { preset: "changes" });
+  // Compared versions say more than the names of edited files, but there are none for what happened before an update.
+  const net = c.changed.files;
+  const lines = { shown: net.slice(0, 5).map((f) => ({ url: partUrl(id, f), text: f.name, events: [], parts: f.parts })), more: Math.max(0, net.length - 5) + c.changed.more };
+  const compared = net.length > 0 || c.changed.saved > 0;
+  const files = compared ? tile(id, "files", "pencil", lines.shown.length + lines.more === 1 ? "file changed" : "files changed", lines, null)
+    : tile(id, "files", "pencil", c.files.shown.length + c.files.more === 1 ? "file edited" : "files edited", c.files, { preset: "changes" });
   const fails = tile(id, "fails", "alert", c.failures.shown.length + c.failures.more === 1 ? "failure" : "failures", c.failures, {}, "bad");
   const yours = tile(id, "yours", "user", "from you", c.yours, { preset: "mine" });
   const st = statusOf(c.status);
   return [
     c.needs.length ? need(c.needs[0], c.needs.length - 1, id) : h("section", { className: "need calm" }, h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, st.label), h("h2", {}, "Nothing needed from you")))),
-    changes(c, [files, fails, yours]),
+    changes(id, c, [files, fails, yours]),
     h("label", { className: "sticky", title: "Only you see this. It is here when you come back to the session" }, icon("note"), h("input", { id: "note", value: c.note || "", maxLength: 500, placeholder: "Leave yourself a note for next time", "aria-label": "Note to self", onchange: (e) => api(`/sessions/${enc(id)}/note`, { text: e.target.value }) })),
     c.incomplete && h("p", { className: "dim small" }, "Switchboard was not running when this session started, so the beginning is missing."),
   ];
@@ -111,7 +118,7 @@ async function now(id, query, c) {
 
 const CATEGORIES = ["user", "read", "edit", "execute", "network", "vcs", "delegate", "memory", "other"];
 
-function details(id, v) {
+function details(id, v, changed = []) {
   const { event: e, intent, related, raw } = v;
   const d = e.detail;
   const end = related.findLast((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
@@ -121,7 +128,8 @@ function details(id, v) {
   return h("div", { className: "detail" },
     e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
     show("Command", d.command), !d.command && show(d.paths ? "Files" : "File", d.paths?.join("\n") || d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
-    d.old != null && [show("Before", d.old, "del"), show("After", d.new, "add")],
+    changedBy(id, changed),
+    d.old != null && !changed.length && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
     d.inferred && h("p", { className: "dim small" }, "You answered in the terminal. Switchboard worked this out from what happened next."),
     h("p", { className: "small dim" }, new Date(e.ts).toLocaleString(), end?.detail.duration_ms != null && ` · took ${duration(end.detail.duration_ms)}`, e.cwd && [" · in ", h("code", {}, e.cwd)]),
@@ -143,12 +151,15 @@ function step(id, r, focus) {
   const toggle = () => { isOpen ? (open.delete(key), open.add("-" + key)) : (open.add(key), open.delete("-" + key)); context.refresh(); };
   // It has not happened if there is no result yet, or if it was denied.
   const verb = e.kind === "tool_start" && (!r.end || outcome === "denied" || outcome === "refused") ? { Ran: "Run", Edited: "Edit", Wrote: "Write", Deleted: "Delete" }[k.verb] || k.verb : k.verb;
+  const code = (r.changed || []).filter((c) => c.kind === "code_changed");
+  const flags = code.flatMap((c) => c.files.flatMap((f) => f.flags));
+  const touched = code.reduce((n, c) => n + c.files.length + (c.more || 0), 0);
   const risky = (e.kind === "tool_start" || e.kind === "approval_requested") && (e.risk.level === "high" || e.risk.level === "critical");
   return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}`, "data-ts": e.ts },
     h("span", { className: "mark" }, icon(k.icon)),
     h("button", { className: "line", "aria-expanded": String(isOpen), onclick: toggle }, h("span", { className: "verb" }, e.agent_id && !e.kind.startsWith("subagent") && h("span", { className: "dim" }, "Subagent · "), verb), " ", k.text && h(k.code ? "code" : "span", { className: "obj" }, k.text)),
-    h("span", { className: "tail" }, risky && h("span", { className: "chip " + (e.risk.level === "critical" ? "critical" : "bad") }, icon("shield"), e.risk.level === "critical" ? "Critical" : "High"), outcome && h("span", { className: "chip bad" }, icon("x"), outcome), h("time", {}, clock(e.ts))),
-    isOpen && (raws.has(e.id) ? details(id, raws.get(e.id)) : h("p", { className: "dim small" }, "Loading…")));
+    h("span", { className: "tail" }, flags.length > 0 && (flags.length === 1 ? flagChips(flags) : h("span", { className: "chip ask", title: "Open it to see what deserves a second look" }, icon("alert"), count(flags.length, "flag"))), touched > 0 && e.detail.command != null && h("span", { className: "dim small", title: "Files this command changed" }, count(touched, "file")), risky && h("span", { className: "chip " + (e.risk.level === "critical" ? "critical" : "bad") }, icon("shield"), e.risk.level === "critical" ? "Critical" : "High"), outcome && h("span", { className: "chip bad" }, icon("x"), outcome), h("time", {}, clock(e.ts))),
+    isOpen && (raws.has(e.id) ? details(id, raws.get(e.id), r.changed) : h("p", { className: "dim small" }, "Loading…")));
 }
 
 let layout = localStorage.getItem("timeline") === "line" ? "line" : "list";
@@ -373,7 +384,7 @@ export async function render({ session: id, place, view, query }, refresh) {
   }
   const c = await api(`/sessions/${enc(id)}/card`);
   if (shown !== id + view) picked.delete(id);
-  const body = await { "": now, timeline, state }[view in { timeline: 1, state: 1 } ? view : ""](id, query, c);
+  const body = await { "": now, timeline, state, changes: (...a) => diffs(context, ...a) }[view in { timeline: 1, state: 1, changes: 1 } ? view : ""](id, query, c);
   if (mine !== latest || route_changed(id)) return null;
   if (refresh && panel.contains(document.activeElement) && document.activeElement.matches("input")) return c; // do not disturb typing
   if (refresh && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
@@ -402,7 +413,7 @@ export async function render({ session: id, place, view, query }, refresh) {
       h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true)),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
-      h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
+      h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("changes", "Changes", "pencil", "What it changed, by file and function, and why"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
     h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
   trim();
   const s = panel.querySelector(".scroll");

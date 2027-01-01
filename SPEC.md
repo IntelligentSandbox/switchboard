@@ -21,7 +21,8 @@ Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180
 | M0: spike | Done. Findings in `docs/hooks.md`; remote approval is viable |
 | M1: read-only, Claude Code | Done. Both success tests held in real use |
 | M2: read-only, Codex | **Built, with limited testing** (see below). Findings in `docs/codex.md` |
-| M3 to M7 | Not started |
+| M3: semantic changes | **Built, waiting for my review.** Tested with real Claude Code, not with real Codex |
+| M4 to M7 | Not started |
 
 M1 in detail:
 
@@ -47,6 +48,22 @@ M2 in detail:
 - It has not had daily use, so the success tests are unproven for Codex.
 - Not tested: Codex's desktop app and IDE extension, its cloud tasks, and Linux.
 - The transcript's format is not documented, so a Codex update can change it. Then failures stop showing until the adapter is fixed; everything else comes from the hooks.
+
+M3 in detail:
+
+- [x] From a changed function to the calls and prompts behind it, and back, for edit tools and shell commands
+- [x] Rust flags, on the re-entry card, in the timeline and in the Changes view
+- [x] Files saved outside the project are kept for 30 days, with a preview for pictures
+- [x] The shim now waits up to 50 ms for the daemon to read the files that a call names, so that "before" and "after" are exact. Measured overhead: 3.6 ms p95
+
+**What M3 does not see:**
+
+- A command that changes a file and commits it in one go (`sed … && git commit`): git reports no difference afterwards.
+- What a background command changes after its call has ended, and files changed by MCP tools.
+- Who made a change while a command was running. My own edits in that time count as the command's. If two commands ran at once, the change is marked as unsure.
+- Two commands within a fraction of a second that change the same file: both changes count for the second.
+- Moves between files. A moved function shows as deleted and added, and a moved test as "Test removed".
+- Folders without git, where only edit tools are followed, and worktrees where `git status` takes over 5 seconds or lists over 5,000 files. The latter are noted in the daemon's log.
 
 Not built yet from the sections below: labels, and filters by function. Not tested: Linux, real task lists in the State view.
 
@@ -168,7 +185,7 @@ Messages are shown as formatted Markdown, or as written if I choose that in Sett
    From M4, a chat below the card lets me message the session and answer its requests (see Chat through the multiplexer).
 4. **Current state.** What the agent is likely working from now (see Agent state).
 5. **Archive** and **Trash**, each on its own page (see below).
-6. **Changes** (M3). Entity-level diff, with the line diff one click away.
+6. **Changes.** A tab of the session: the functions and types that changed, with the line diff one click away, and the calls and prompts behind each. It shows the net result, since my last review or for the whole session, so what was changed and then changed back is left out.
 7. **Is it helping?** and **Settings**, each on its own page. Days before recording started show as unknown, never as zero.
 
 **Arranging.** Sessions sit in projects, optionally inside a group, or in "Unsorted" if they have no project. There are only these two levels.
@@ -274,12 +291,15 @@ Unparseable shell is High, not Normal. The rules see the command, not what a scr
 - Languages: Rust first; line diff for everything else.
 - *Stretch, distant future:* a live diagram of the system, drawn by an LLM, that shows it before and after a session's changes. It adds to the entity diff and does not replace it. Label it as a model's reading of the code, not a fact.
 - Rust flags: public signature changed, `unsafe` added, `unwrap`/`expect` added outside tests, test removed or ignored, dependency added.
-- Attribution: snapshot affected files before and after each mutating tool call. If two sessions share a worktree, mark the change "ambiguous" instead of guessing. Recommend one worktree per agent.
+- Attribution: compare affected files before and after each mutating tool call. An edit tool names its files, so they are read directly; for a shell command, `git status` says what moved. This works the same for every agent.
+- If commands overlap in one worktree, or something else changed a file in between, say so instead of guessing. Recommend one worktree per agent.
+- If an edit leaves a file that does not parse, show its lines only, until it parses again.
 
 ## Memory and artifacts
 
 - **Memory** means instruction and memory files: which were loaded, and a diff when an agent edits one.
-- **Artifacts:** save files written to the harness scratch directory, temp directories, or untracked in the worktree. Store by content hash, linked to the tool call that made them. Respect `.gitignore`, with a size cap (5 MB) and retention (30 days).
+- **Artifacts:** save files written to the harness scratch directory or a temp directory, linked to the tool call that made them. New files in the worktree are kept too, and show as changes.
+- Both versions of every changed file are stored by content hash. Respect `.gitignore`, with a size cap (5 MB), at most 100 files per call, and retention (30 days). Files that can hold credentials are listed, but their contents are not kept.
 - Redact known secret patterns before writing anything to disk, raw payloads included. Data files are mode 0600.
 
 ## Archive
@@ -432,7 +452,7 @@ If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal"
 
 ## Instructions for Claude Code
 
-- M0 and M1 are done and M2 is built. Do not start M3 until I have reviewed M2.
+- M0 and M1 are done, and M2 and M3 are built. Do not start the public release or M4 until I have reviewed M3.
 - Keep the Status section current.
 - Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
 - Test adapters by replaying recorded payloads.

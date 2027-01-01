@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub const DEFAULT_RULES: &str = include_str!("../rules/default.toml");
 
@@ -485,6 +486,23 @@ fn is_outside(p: &Arg, cwd: Option<&Path>, place: &Place) -> bool {
     let full = resolve(&cwd.join(&p.text));
     let inside = |dir: &Path| full.starts_with(dir) && full != dir;
     !(inside(place.root) || place.scratch.is_some_and(inside))
+}
+
+/// Whether a file is known to hold credentials, whatever the user has done with the rule about them.
+pub fn is_credentials(path: &Path) -> bool {
+    static KNOWN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let file: File = toml::from_str(DEFAULT_RULES).ok()?;
+        let rule = file.rule.into_iter().find(|r| r.id == "credential-files")?;
+        Regex::new(&rule.any_path?).ok()
+    });
+    KNOWN.as_ref().is_none_or(|re| re.is_match(&path.to_string_lossy()))
+}
+
+/// Files that a shell command names as its output or changes in place, if it can be parsed.
+pub fn writes(command: &str, cwd: &Path, home: &Path) -> Vec<PathBuf> {
+    let cmds = shell::parse(command, cwd, home).unwrap_or_default();
+    let named = cmds.iter().flat_map(|c| written(c).into_iter().filter(|a| a.known).map(|a| PathBuf::from(absolute(&a, c.cwd.as_deref()))));
+    named.filter(|p| p.is_absolute() && !p.starts_with("/dev")).collect()
 }
 
 /// Resolves symlinks in the part of the path that exists, so a link out of the worktree counts as outside.

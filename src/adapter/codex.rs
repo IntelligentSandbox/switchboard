@@ -98,7 +98,7 @@ impl Harness for Codex {
                     if is_spawn(tool) {
                         detail["spawned_agent_id"] = r["agent_id"].clone();
                     }
-                    event(Kind::ToolEnd, agent, t.category, t.summary, detail)
+                    Some(Item::Event(Draft { action: Some(t.action), ..draft(Kind::ToolEnd, agent, t.category, t.summary, detail) }))
                 }
             }
             "SubagentStart" => {

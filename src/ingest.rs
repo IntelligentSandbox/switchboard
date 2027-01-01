@@ -2,6 +2,7 @@
 use crate::adapter::{self, Harness, How, Item, Late, LateFact, Source};
 use crate::event::{Actor, Category, Draft, Event, Kind, Level, Risk, ToolAction};
 use crate::risk::{self, Action, Place, Rules};
+use crate::snapshot::{Call, Look};
 use crate::store::{Extra, Store};
 use crate::redact;
 use anyhow::{Context, Result};
@@ -15,6 +16,24 @@ pub struct Ingest {
     home: PathBuf,
     /// cwd -> (worktree root, project)
     places: HashMap<String, (PathBuf, PathBuf)>,
+}
+
+/// The files that a tool call names, before it starts or after it ended.
+pub fn named_files(harness: &str, payload: &Value, home: &Path) -> Vec<PathBuf> {
+    let all = adapter::all();
+    let items = all.iter().find(|a| a.id() == harness).map(|a| a.normalize(payload)).unwrap_or_default();
+    items.into_iter().find_map(|i| match i {
+        Item::Event(Draft { kind: Kind::ToolStart | Kind::ToolEnd | Kind::ToolError, action: Some(a), cwd, .. }) => Some(files_of(&a, cwd.as_deref(), home)),
+        _ => None,
+    }).unwrap_or_default()
+}
+
+fn files_of(a: &ToolAction, cwd: Option<&str>, home: &Path) -> Vec<PathBuf> {
+    let cwd = Path::new(cwd.unwrap_or("/"));
+    match &a.command {
+        Some(c) => risk::writes(c, cwd, home),
+        None => a.writes.iter().chain(&a.deletes).filter(|p| !p.is_empty()).map(|p| cwd.join(p)).collect(),
+    }
 }
 
 /// What the daemon should do after an ingest.
@@ -31,6 +50,8 @@ pub struct Outcome {
     pub user_acted: bool,
     /// Requests that this payload closed.
     pub resolved: Vec<i64>,
+    /// Files to look at, before or after a call that may change them.
+    pub looks: Vec<Look>,
 }
 
 impl Ingest {
@@ -84,7 +105,8 @@ impl Ingest {
     }
 
     /// Records what a transcript, or a part of it, adds to the hooks. Reading the same part again changes nothing.
-    pub fn transcript(&mut self, store: &Store, harness: &str, from: &Source, text: &str) -> Result<()> {
+    pub fn transcript(&mut self, store: &Store, harness: &str, from: &Source, text: &str) -> Result<Outcome> {
+        let mut out = Outcome::default();
         let t = self.adapter(harness)?.read_transcript(text, from.agent_id.is_none());
         let tx = store.db.unchecked_transaction()?;
         for (call, said) in t.stated {
@@ -97,14 +119,15 @@ impl Ingest {
             store.set_session(&from.session_id, "context_window", n)?;
         }
         for late in t.late {
-            self.late(store, harness, from, late)?;
+            self.late(store, harness, from, late, &mut out)?;
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(out)
     }
 
     /// Adds what no hook reported. If a hook already said that a call ended, only a failure is news, and it is
     /// added as a second end, because events never change.
-    fn late(&mut self, store: &Store, harness: &str, from: &Source, late: Late) -> Result<()> {
+    fn late(&mut self, store: &Store, harness: &str, from: &Source, late: Late, out: &mut Outcome) -> Result<()> {
         let session = &from.session_id;
         let (draft, ts) = match late.what {
             LateFact::Call { id, how, output, spawned } => {
@@ -155,7 +178,7 @@ impl Ingest {
         let mut row = json!({"session_id": session, "transcript_path": from.path, "row": late.row});
         redact::json(&mut row);
         let raw = store.add_raw(ts, harness, &row.to_string())?;
-        self.event(store, harness, ts, raw, draft, &mut Outcome::default())
+        self.event(store, harness, ts, raw, draft, out)
     }
 
     fn judge(&self, category: Category, a: &ToolAction, cwd: Option<&str>, root: &Path) -> (Category, Risk) {
@@ -210,8 +233,11 @@ impl Ingest {
             None => (self.home.clone(), self.home.clone()),
         };
         let mut risk = Risk::quiet();
-        if let Some(a) = d.action.take() {
-            (d.category, risk) = self.judge(d.category, &a, d.cwd.as_deref(), &root);
+        let action = d.action.take();
+        if let Some(a) = &action
+            && matches!(d.kind, Kind::ToolStart | Kind::ApprovalRequested)
+        {
+            (d.category, risk) = self.judge(d.category, a, d.cwd.as_deref(), &root);
         }
 
         let mut ref_id = None;
@@ -308,6 +334,7 @@ impl Ingest {
             risk,
         };
         let id = store.add_event(&d, &x)?;
+        out.looks.extend(self.look(&d, action, id, ts, raw, root));
         // Working in a deleted session again brings it back.
         if d.kind == Kind::Prompt && d.actor == Actor::User {
             crate::trash::take_out(store, &session, ts)?;
@@ -318,6 +345,30 @@ impl Ingest {
             out.critical.push(id);
         }
         Ok(())
+    }
+
+    /// The look at the files that an event calls for: before a call that may change them, or after it.
+    fn look(&self, d: &Draft, action: Option<ToolAction>, event: i64, ts: i64, raw: i64, root: PathBuf) -> Option<Look> {
+        let session = d.session_id.clone();
+        Some(match (d.kind, &d.tool_call_id, action) {
+            (Kind::SessionStart | Kind::Prompt, ..) if d.cwd.is_some() => Look::Turn { root, ts },
+            (Kind::ToolStart, Some(id), Some(a)) => {
+                let files = files_of(&a, d.cwd.as_deref(), &self.home);
+                let command = a.command.is_some() && d.category != Category::Read;
+                if !command && files.is_empty() {
+                    return None;
+                }
+                let scratch = a.scratch.map(|s| risk::resolve(Path::new(&s)));
+                Look::Start(Call { id: id.clone(), session, agent: d.agent_id.clone(), ts, event, root, files, command, scratch })
+            }
+            (Kind::ToolEnd | Kind::ToolError, Some(id), _) => match d.detail_str("outcome").as_deref() {
+                Some("denied" | "refused") => Look::Drop { session, call: id.clone() },
+                _ => Look::End { session, call: id.clone(), ts, raw },
+            },
+            (Kind::Interrupted | Kind::SessionEnd, ..) => Look::Stopped { session, agent: None, ts, raw },
+            (Kind::TurnEnd | Kind::SubagentStop, ..) => Look::Stopped { session, agent: Some(d.agent_id.clone()), ts, raw },
+            _ => return None,
+        })
     }
 
     fn resolve(&self, store: &Store, ts: i64, raw: i64, r: &Event, decision: &str, out: &mut Outcome) -> Result<()> {
@@ -753,5 +804,25 @@ pub mod tests {
         let mut ingest = Ingest::new(Rules::parse(risk::DEFAULT_RULES).unwrap(), "/home/user".into());
         ingest.payload(&mut store, "codex", 1, json!({"session_id": "s", "hook_event_name": "SessionEnd", "reason": "other", "cwd": "/w"})).unwrap();
         assert!(store.events("1", &[]).unwrap().is_empty());
+    }
+
+    /// Both agents name the files of an edit before and after it, and a command names its output.
+    #[test]
+    fn calls_name_their_files() {
+        let home = Path::new("/home/me");
+        let of = |harness: &str, hook: &str, p: Value| {
+            let mut all = json!({"session_id": "s", "hook_event_name": hook, "cwd": "/w", "tool_use_id": "1"});
+            all.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            named_files(harness, &all, home).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-x\n+y\n*** Update File: old.rs\n*** Move to: new.rs\n@@\n-x\n+y\n*** Delete File: gone.rs\n*** End Patch\n";
+        for hook in ["PreToolUse", "PostToolUse"] {
+            let mut found = of("codex", hook, json!({"tool_name": "apply_patch", "tool_input": {"command": patch}}));
+            found.sort();
+            assert_eq!(found, ["/w/a.rs", "/w/gone.rs", "/w/new.rs", "/w/old.rs"]);
+            assert_eq!(of("claude-code", hook, json!({"tool_name": "Edit", "tool_input": {"file_path": "/w/a.rs", "old_string": "x", "new_string": "y"}})), ["/w/a.rs"]);
+            assert_eq!(of("claude-code", hook, json!({"tool_name": "Bash", "tool_input": {"command": "cd d && ./make > out.txt 2>/dev/null"}})), ["/w/d/out.txt"]);
+        }
+        assert!(of("claude-code", "PreToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": "/w/a.rs"}})).is_empty());
     }
 }

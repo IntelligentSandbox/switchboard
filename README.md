@@ -49,6 +49,7 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 - **Queue:** the box at the top left of the map counts everything waiting for you. Press it to see it all in a panel beside the map, in place of **Next up**.
 - **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count.
   - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
+  - **Changes:** the functions and types that changed, and for each, the line-by-line difference, the calls that changed it and what you had asked for. Click a call to see it in the timeline, and go back the same way. Files the agent saved outside the project, such as plots, can be previewed or downloaded. Rust changes worth a second look are flagged: a public signature, new `unsafe` or `unwrap`, a removed test, a new dependency. Other languages show lines only.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
 - **Colors:** press the drop in a project's, group's or session's panel and pick a color to tint it on the map and in the sidebar. The drop shows the current color. Red, orange and yellow are not offered, because they mark what needs you.
@@ -64,6 +65,8 @@ Hover over anything unfamiliar for an explanation.
 | A session: what it needs, and what changed | Its timeline, with subagents branching off |
 |---|---|
 | ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
+
+![The Changes tab: a function whose public signature changed, its difference, and the two calls and the prompt behind it](docs/images/changes.png)
 
 **Arranging:** a new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
 
@@ -93,7 +96,8 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 - **If the daemon is stopped,** your agents carry on as normal, but what happens meanwhile is not recorded.
 - **Risk flags are advice.** They see the command, not what a script does when it runs. Changing one on the Rules page applies at once, to running sessions and to requests waiting for you; what already happened keeps its level. For conditions the page does not offer, copy `rules/default.toml` to `~/.switchboard/rules.toml` and restart the daemon. Your changes from the page go on top of either file.
 - **Terminal answers are inferred.** No hook reports them, so an approved command shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
-- **File changes** come from the agent's edit tools. Changes made by shell commands are not listed yet.
+- **Changes by shell commands** are found with `git`, so they need a git repository, and ignored files are left out. If you edit a file while a command runs, your edit counts as the command's. `SPEC.md` lists what is missed.
+- **Changed files are kept for 30 days,** before and after each call, up to 5 MB each. Files that can hold credentials, such as `.env`, are listed without their contents.
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Deleting an entry does not erase the session's timeline. Taking a session out with the button in its panel can be undone for 30 days, but **Delete** on the Archive page is final.
 - **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
 - **Codex support is new** and tested less than Claude Code: see the status in `SPEC.md`. A failed Codex command can take 5 seconds to show as failed, and Codex does not share its compaction summaries or say which instruction files it loaded.

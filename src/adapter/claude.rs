@@ -95,7 +95,7 @@ impl Harness for Claude {
                 if let Some(id) = r["task"]["id"].as_str() {
                     detail["task_id"] = json!(id);
                 }
-                one(Kind::ToolEnd, agent, t.category, t.summary, detail)
+                vec![Item::Event(Draft { action: Some(t.action), ..draft(Kind::ToolEnd, agent, t.category, t.summary, detail) })]
             }
             "PostToolUseFailure" | "PermissionDenied" => {
                 let t = Tool::claude(p);
@@ -104,7 +104,7 @@ impl Harness for Claude {
                 detail["error"] = json!(cap(p[if denied { "reason" } else { "error" }].as_str().unwrap_or_default()));
                 detail["outcome"] = json!(if denied { "denied" } else { "failed" });
                 detail["duration_ms"] = p["duration_ms"].clone();
-                one(Kind::ToolError, agent, t.category, t.summary, detail)
+                vec![Item::Event(Draft { action: Some(t.action), ..draft(Kind::ToolError, agent, t.category, t.summary, detail) })]
             }
             // A denied call has no PostToolUse; its only trace is here.
             "PostToolBatch" => p["tool_calls"]

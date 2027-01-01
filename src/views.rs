@@ -1,5 +1,5 @@
 //! Everything the UI shows, computed from the event log on read.
-use crate::archive;
+use crate::{archive, changes};
 use crate::event::{Actor, Category, Event, Kind, Level};
 use crate::layout::{Key, Layout, Place};
 use crate::store::Store;
@@ -179,7 +179,7 @@ pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
 }
 
 /// An event without its large fields. `keep_message` keeps the agent's closing message.
-fn light(e: &Event, keep_message: bool) -> Value {
+pub fn light(e: &Event, keep_message: bool) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or_default();
     if let Some(d) = v["detail"].as_object_mut() {
         for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
@@ -545,19 +545,21 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn keeps(&self, e: &Event) -> bool {
+    /// `changed` is what a call changed, which a command's own text may not show.
+    fn keeps(&self, e: &Event, changed: Option<&Vec<&Event>>) -> bool {
         let q = self.q.as_ref().filter(|q| !q.is_empty()).map(|q| q.to_lowercase());
         let has = |s: Option<&str>| s.is_some_and(|s| q.as_ref().is_some_and(|q| s.to_lowercase().contains(q)));
         self.category.is_none_or(|c| e.category == c)
             && self.actor.is_none_or(|a| e.actor == a)
             && self.risk.is_none_or(|r| e.risk.level >= r)
             && self.agent.as_ref().is_none_or(|a| e.agent_id.as_deref().unwrap_or("main") == a)
-            && (q.is_none() || has(Some(&e.summary)) || e.paths().into_iter().any(|p| has(Some(p))) || has(e.detail_str("command")) || has(e.detail_str("text")))
+            && (q.is_none() || has(Some(&e.summary)) || e.paths().into_iter().any(|p| has(Some(p))) || has(e.detail_str("command")) || has(e.detail_str("text"))
+                || changed.is_some_and(|c| c.iter().any(|c| q.as_ref().is_some_and(|q| changes::mentions(c, q)))))
             && self.since.is_none_or(|t| e.ts >= t)
             && self.until.is_none_or(|t| e.ts <= t)
             && match self.preset.as_deref() {
                 Some("mine") => e.actor == Actor::User,
-                Some("changes") => matches!(e.category, Category::Edit | Category::Memory) && e.kind != Kind::InstructionsLoaded,
+                Some("changes") => changed.is_some() || matches!(e.category, Category::Edit | Category::Memory) && e.kind != Kind::InstructionsLoaded,
                 Some("risky") => e.risk.level >= Level::High,
                 _ => true,
             }
@@ -568,7 +570,7 @@ impl Filter {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Entry {
     /// A tool call: its start merged with its end.
-    Action { event: Value, end: Option<Value>, intent: Option<Intent> },
+    Action { event: Value, end: Option<Value>, intent: Option<Intent>, changed: Vec<Value> },
     /// A run of quiet reads by one agent.
     Reads { label: String, rows: Vec<Entry> },
     Event { event: Value },
@@ -593,11 +595,17 @@ pub fn timeline(store: &Store, session: &str, f: &Filter) -> Result<Timeline> {
     let said = Said::load(store, session)?;
     let ends: HashMap<i64, &Event> =
         events.iter().filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError)).filter_map(|e| Some((e.ref_id?, e))).collect();
+    let is_change = |e: &&Event| matches!(e.kind, Kind::CodeChanged | Kind::ArtifactSaved);
+    let mut changed: HashMap<&str, Vec<&Event>> = HashMap::new();
+    for e in events.iter().filter(is_change) {
+        changed.entry(e.tool_call_id.as_deref().unwrap_or_default()).or_default().push(e);
+    }
+    let of = |e: &Event| e.tool_call_id.as_deref().filter(|_| e.kind == Kind::ToolStart).and_then(|c| changed.get(c));
     let mut turns: Vec<Turn> = vec![];
-    for e in events.iter().filter(|e| f.keeps(e)) {
+    for e in events.iter().filter(|e| !is_change(e) && f.keeps(e, of(e))) {
         let row = match e.kind {
             Kind::ToolEnd | Kind::ToolError if e.ref_id.is_some() => continue, // merged into its start
-            Kind::ToolStart => Entry::Action { event: light(e, false), end: ends.get(&e.id).map(|e| light(e, false)), intent: said.before(e) },
+            Kind::ToolStart => Entry::Action { event: light(e, false), end: ends.get(&e.id).map(|e| light(e, false)), intent: said.before(e), changed: of(e).into_iter().flatten().map(|e| changes::outline(e)).collect() },
             _ => Entry::Event { event: light(e, false) },
         };
         // System events such as a late SessionEnd stay in the turn they happened in.
@@ -947,7 +955,7 @@ pub mod tests {
 
     #[test]
     fn reads_collapse_but_risky_reads_do_not() {
-        let action = |cat: &str, level: &str| Entry::Action { event: json!({"category": cat, "risk": {"level": level}, "detail": {"tool": "Read"}}), end: None, intent: None };
+        let action = |cat: &str, level: &str| Entry::Action { event: json!({"category": cat, "risk": {"level": level}, "detail": {"tool": "Read"}}), end: None, intent: None, changed: vec![] };
         let out = collapse(vec![action("read", "quiet"), action("read", "quiet"), action("read", "critical"), action("edit", "normal"), action("read", "quiet")]);
         assert_eq!(out.len(), 4);
         assert!(matches!(&out[0], Entry::Reads { label, .. } if label == "read 2 files"));
