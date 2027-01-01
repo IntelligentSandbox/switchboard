@@ -14,7 +14,7 @@ const SB: &str = env!("CARGO_BIN_EXE_sb");
 
 fn sb(home: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(SB);
-    c.args(args).env("HOME", home).env("SB_HOME", home.join("sb")).env_remove("CLAUDE_CONFIG_DIR");
+    c.args(args).env("HOME", home).env("SB_HOME", home.join("sb")).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
     c
 }
 
@@ -446,6 +446,69 @@ fn uninstall_restores_the_exact_file() {
     fs::write(&settings, v.to_string()).unwrap();
     run(&["uninstall", "--yes"]);
     assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&settings).unwrap()).unwrap(), json!({"model": "opus"}));
+}
+
+#[test]
+fn installs_for_every_agent_it_finds() {
+    let home = TempDir::new().unwrap();
+    let run = |args: &[&str]| sb(home.path(), args).output().unwrap();
+    assert!(!run(&["install", "--yes"]).status.success(), "no agent, so nothing to do");
+    fs::create_dir(home.path().join(".codex")).unwrap();
+    let (claude, codex) = (home.path().join(".claude/settings.json"), home.path().join(".codex/hooks.json"));
+    let out = run(&["install", "--yes"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("trust them"));
+    assert!(codex.exists() && !claude.exists(), "only the agent that is there");
+
+    // An agent that came later is added, and the first is left alone.
+    let before = fs::read_to_string(&codex).unwrap();
+    fs::create_dir(home.path().join(".claude")).unwrap();
+    fs::write(&claude, "not json").unwrap();
+    assert!(!run(&["install", "--yes"]).status.success());
+    assert_eq!(fs::read_to_string(&claude).unwrap(), "not json");
+    fs::write(&claude, "{}").unwrap();
+    assert!(run(&["install", "--yes"]).status.success());
+    assert_eq!(fs::read_to_string(&codex).unwrap(), before);
+
+    assert!(run(&["uninstall", "--yes"]).status.success());
+    assert!(!codex.exists());
+    assert_eq!(fs::read_to_string(&claude).unwrap(), "{}");
+}
+
+/// Codex says only in its transcript that a command failed, or that the model did.
+#[test]
+fn a_codex_transcript_is_followed() {
+    let home = TempDir::new().unwrap();
+    let d = Daemon::start(home.path());
+    let transcript = home.path().join("t.jsonl");
+    let send = |event: &str, extra: Value| {
+        let mut p = json!({"session_id": "c", "turn_id": "t1", "hook_event_name": event, "cwd": "/", "transcript_path": transcript});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut c = sb(home.path(), &["hook", "codex"]).stdin(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(p.to_string().as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success());
+    };
+    send("UserPromptSubmit", json!({"prompt": "Go"}));
+    let call = json!({"tool_name": "Bash", "tool_use_id": "x", "tool_input": {"command": "false"}, "tool_response": ""});
+    send("PreToolUse", call.clone());
+    send("PostToolUse", call);
+    let row = |p: Value| json!({"type": "event_msg", "payload": p}).to_string() + "\n";
+    let item = json!({"type": "CommandExecution", "id": "x", "status": "failed", "exit_code": 1});
+    let failed = row(json!({"type": "task_complete", "turn_id": "t1", "completed_at": 1, "error": {"message": "Usage limit reached"}}));
+    // The last line is only half written at first.
+    let (a, b) = failed.split_at(40);
+    fs::write(&transcript, row(json!({"type": "item_completed", "item": item, "completed_at_ms": 1})) + a).unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait("the session", &|| !d.get("/api/v1/overview").as_array().unwrap().is_empty());
+    wait("the failed command", &|| d.get("/api/v1/sessions/c/card")["failures"]["shown"].as_array().is_some_and(|f| f.len() == 1));
+    assert_eq!(d.get("/api/v1/inbox")["items"].as_array().unwrap().len(), 0);
+    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(b.as_bytes()).unwrap();
+    wait("the failed model", &|| d.get("/api/v1/inbox")["items"][0]["kind"] == "failure");
 }
 
 #[test]

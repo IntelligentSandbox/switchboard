@@ -14,13 +14,14 @@ Running agents on different tasks makes me the bottleneck. Every switch costs me
 
 ## Status
 
-Updated 2026-12-30. Tested on macOS with Claude Code 2.1.358.
+Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180.0.
 
 | Milestone | Status |
 |---|---|
 | M0: spike | Done. Findings in `docs/hooks.md`; remote approval is viable |
-| M1: read-only, Claude Code | **Built.** Finished once a week of real use meets both success tests |
-| M2 to M7 | Not started |
+| M1: read-only, Claude Code | Done. Both success tests held in real use |
+| M2: read-only, Codex | **Built, with limited testing** (see below). Findings in `docs/codex.md` |
+| M3 to M7 | Not started |
 
 M1 in detail:
 
@@ -29,9 +30,23 @@ M1 in detail:
 - [x] Map, next-up queue, re-entry card, timeline, reconstructed state, interruption rules
 - [x] Three concurrent sessions display correctly, and survive the daemon being killed
 - [x] Shim overhead under 20 ms p95 (measured: 3.7 ms)
-- [ ] Both success tests hold after a week of real use
+- [x] Both success tests hold after real use
 
 Added during M1, beyond the original plan: names and groups for sessions, the Archive, the line view of the timeline, and a Makefile.
+
+M2 in detail:
+
+- [x] An adapter for Codex's hooks, `sb install` for every agent it finds, and each session shows its agent's logo, or its name if there is none
+- [x] **The event model had to change in one place.** Codex's hooks do not say whether a command failed, and none fires when the model fails (for example at a usage limit). Only its transcript does, so the daemon reads new lines of active transcripts every 5 seconds. Events still never change: if a call that looked fine had failed, a `tool_error` is added after its `tool_end`
+- [x] An edit can now cover several files, because one Codex patch can
+
+**What M2's testing does not cover.** I have only a free Codex account, so:
+
+- Nearly all of it was tested with the real Codex CLI but a scripted stand-in for the model. That covers approvals, questions, subagents, compaction, interruptions, MCP and model errors.
+- OpenAI's own models were used in one short session: a failing command, an edit and `/compact`. Approvals, questions, subagents and a real usage limit have not been seen with them.
+- It has not had daily use, so the success tests are unproven for Codex.
+- Not tested: Codex's desktop app and IDE extension, its cloud tasks, and Linux.
+- The transcript's format is not documented, so a Codex update can change it. Then failures stop showing until the adapter is fixed; everything else comes from the hooks.
 
 Not built yet from the sections below: labels, and filters by function. Not tested: Linux, real task lists in the State view.
 
@@ -202,6 +217,7 @@ The card is the entry point, not the limit. Depth is always one step away:
 
 - Notifications are off until I turn them on, separately for critical approvals and for breaks.
 - A break is when I finish the current item, or a timer I set (default 25 minutes). Focusing on one or more projects, groups or sessions holds everything else except critical items. A group and its own project are never both in focus: the one I chose last replaces the other. The map fades what is held, or hides it if I choose that in Settings.
+- **Mute all** in the sidebar holds everything, as if I focused on nothing. Critical approvals stay in the queue, and notify me only if that switch is on; otherwise not even the tab's title changes. A break that starts while muted is announced after I unmute. Unmuting brings back my focus, and focusing on something unmutes.
 - A soft limit on sessions waiting for my review (default 3). Past it, the inbox suggests clearing reviews before starting more agents. It never blocks.
 - Record switches between projects and time from opening a card to acting, locally only, to check the success tests.
 
@@ -383,7 +399,7 @@ If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal"
 - **Menu bar item:** the number of sessions in focus that need me, or of all sessions when there is no focus. Opening it lists them by project, and clicking one opens that session.
 - **Sounds for notifications:** off by default. Settings has two separate switches:
   - *Critical approvals:* play at once from any session, whatever is in focus.
-  - *Sessions in focus:* play for their approvals, questions and failures, but wait for a break like other notifications. Without a focus, this plays nothing.
+  - *Sessions in focus:* play for their approvals, questions and failures, but wait for a break like other notifications. Without a focus, or while muted, this plays nothing.
 
   Nothing else makes a sound. Several at once make one sound, and the system's mute and Do Not Disturb are respected.
 
@@ -416,7 +432,7 @@ If (1) or (2) is unsafe or awkward, make v1 read-only and use "jump to terminal"
 
 ## Instructions for Claude Code
 
-- M0 is done and M1 is built. Do not start M2 until M1's week of real use is over and both success tests hold.
+- M0 and M1 are done and M2 is built. Do not start M3 until I have reviewed M2.
 - Keep the Status section current.
 - Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
 - Test adapters by replaying recorded payloads.

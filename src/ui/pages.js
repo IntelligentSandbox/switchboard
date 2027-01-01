@@ -31,7 +31,7 @@ function settings(box) {
       row("Theme", "System follows your computer's setting. Remembered in this browser.", h("div", { className: "seg", role: "group", "aria-label": "Theme" }, ["", "light", "dark"].map((t) => h("button", { "aria-pressed": String(t === (localStorage.getItem("theme") || "")), onclick: () => { t ? localStorage.setItem("theme", t) : localStorage.removeItem("theme"); window.applyTheme(); settings(box); } }, { "": "System", light: "Light", dark: "Dark" }[t])))),
       row("Format messages", "Show headings, lists, tables and code in messages the way they are meant to look. When this is off, you see them exactly as they were written. Remembered in this browser.", toggle("format-messages", "Format messages", formatting(), () => { localStorage.setItem("markdown", formatting() ? "off" : "on"); settings(box); }))),
     h("section", { className: "rows" }, h("h2", {}, "Notifications"),
-      row("Critical approvals", "Tell me at once when an agent wants to do something that is hard to undo. Needs a Switchboard tab open in this browser.", toggle("notify-critical", "Critical approvals", notify("notify_critical"), () => context.setNotify("notify_critical", !notify("notify_critical")))),
+      row("Critical approvals", "Tell me at once when an agent wants to do something that is hard to undo, even while everything is muted. Needs a Switchboard tab open in this browser.", toggle("notify-critical", "Critical approvals", notify("notify_critical"), () => context.setNotify("notify_critical", !notify("notify_critical")))),
       row("Breaks", "Tell me when a break starts and something is waiting.", toggle("notify-breaks", "Breaks", notify("notify_breaks"), () => context.setNotify("notify_breaks", !notify("notify_breaks"))))),
     h("section", { className: "rows" }, h("h2", {}, "Attention"),
       row("Minutes between breaks", "A break also starts when you finish the item you are on.", number("break-min", "Minutes between breaks", a.break_minutes, 1, 480, "break_minutes")),
@@ -204,7 +204,7 @@ async function stats() {
   const long = (d) => (d.days_ago === 0 ? "Today" : d.date.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" }));
   const times = (n) => (n === 1 ? "1 switch" : `${n} switches`);
   const today = days.at(-1);
-  const note = !known ? "Nothing recorded yet. This fills in once you use Claude Code with Switchboard running."
+  const note = !known ? "Nothing recorded yet. This fills in once you use an agent with Switchboard running."
     : !prompts ? "No prompts in this period, so there is nothing to count."
     : !switches ? "No switches so far. Every prompt went to the project you were already in." : "";
   page.dataset.view = "stats";

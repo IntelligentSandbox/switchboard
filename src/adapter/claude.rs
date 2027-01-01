@@ -1,5 +1,5 @@
 //! Claude Code hooks. Behaviour verified in docs/hooks.md.
-use super::{Capabilities, Harness, Item, Message, Transcript};
+use super::{Capabilities, Harness, Item, Message, Source, Tool, Transcript, cap, first_line, fnv, is_memory, str_of};
 use crate::event::{Actor, Category, Draft, Kind, ToolAction};
 use serde_json::{Map, Value, json};
 
@@ -10,13 +10,15 @@ pub const HOOKS: &[&str] = &[
     "PostCompact", "SessionEnd",
 ];
 
-const MAX_TEXT: usize = 16_000;
-
 pub struct Claude;
 
 impl Harness for Claude {
     fn id(&self) -> &'static str {
         "claude-code"
+    }
+
+    fn name(&self) -> &'static str {
+        "Claude Code"
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -43,7 +45,7 @@ impl Harness for Claude {
             action: None,
         };
         let one = |kind, actor, category, summary: String, detail| vec![Item::Event(draft(kind, actor, category, summary, detail))];
-        let transcript = |key: &str| str_of(p, key).map(|path| Item::ReadTranscript { session_id: session_id.clone(), path });
+        let transcript = |key: &str| str_of(p, key).map(|path| Item::ReadTranscript(Source { session_id: session_id.clone(), agent_id: agent_id.clone(), path }));
         let other = Category::Other;
 
         match hook {
@@ -63,7 +65,7 @@ impl Harness for Claude {
                 one(Kind::QuestionAsked, agent, Category::User, first_line(&summary), json!({"questions": qs}))
             }
             "PreToolUse" => {
-                let t = Tool::of(p);
+                let t = Tool::claude(p);
                 let mut d = draft(Kind::ToolStart, agent, t.category, t.summary, t.detail);
                 d.action = Some(t.action);
                 vec![Item::Event(d)]
@@ -71,7 +73,7 @@ impl Harness for Claude {
             // The question itself was already recorded by PreToolUse.
             "PermissionRequest" if tool == "AskUserQuestion" => vec![],
             "PermissionRequest" => {
-                let t = Tool::of(p);
+                let t = Tool::claude(p);
                 let mut d = draft(Kind::ApprovalRequested, agent, t.category, t.summary, t.detail);
                 d.action = Some(t.action);
                 vec![Item::Event(d)]
@@ -82,7 +84,7 @@ impl Harness for Claude {
                 one(Kind::QuestionAnswered, Actor::User, Category::User, first_line(&text), json!({"answers": answers}))
             }
             "PostToolUse" => {
-                let t = Tool::of(p);
+                let t = Tool::claude(p);
                 let mut detail = t.detail;
                 let r = &p["tool_response"];
                 detail["output"] = json!(cap(&output(r)));
@@ -96,7 +98,7 @@ impl Harness for Claude {
                 one(Kind::ToolEnd, agent, t.category, t.summary, detail)
             }
             "PostToolUseFailure" | "PermissionDenied" => {
-                let t = Tool::of(p);
+                let t = Tool::claude(p);
                 let mut detail = t.detail;
                 let denied = hook == "PermissionDenied";
                 detail["error"] = json!(cap(p[if denied { "reason" } else { "error" }].as_str().unwrap_or_default()));
@@ -111,7 +113,7 @@ impl Harness for Claude {
                 .flatten()
                 .filter(|c| c["tool_name"] != "AskUserQuestion")
                 .map(|c| {
-                    let t = Tool::of(c);
+                    let t = Tool::claude(c);
                     let mut detail = t.detail;
                     detail["error"] = json!(cap(&output(&c["tool_response"])));
                     detail["outcome"] = json!("denied");
@@ -188,7 +190,7 @@ impl Harness for Claude {
         format!("claude --resume {session}")
     }
 
-    fn read_transcript(&self, text: &str) -> Transcript {
+    fn read_transcript(&self, text: &str, _main: bool) -> Transcript {
         let mut out = Transcript::default();
         // Blocks of one message are separate lines sharing `message.id`.
         let (mut message, mut said) = (String::new(), String::new());
@@ -260,7 +262,7 @@ impl Harness for Claude {
                                     add("agent", q["question"].as_str().unwrap_or_default());
                                 }
                             }
-                            Some("tool_use") => add("tool", &Tool::of(&json!({"tool_name": b["name"], "tool_input": b["input"]})).summary),
+                            Some("tool_use") => add("tool", &Tool::claude(&json!({"tool_name": b["name"], "tool_input": b["input"]})).summary),
                             _ => {}
                         }
                     }
@@ -297,16 +299,8 @@ fn typed(s: &str) -> String {
     out
 }
 
-/// A tool call in harness-neutral terms.
-struct Tool {
-    category: Category,
-    summary: String,
-    detail: Value,
-    action: ToolAction,
-}
-
 impl Tool {
-    fn of(p: &Value) -> Tool {
+    fn claude(p: &Value) -> Tool {
         let name = p["tool_name"].as_str().unwrap_or("tool");
         let i = &p["tool_input"];
         let s = |k: &str| i[k].as_str().map(str::to_owned);
@@ -370,15 +364,6 @@ impl Tool {
     }
 }
 
-fn is_memory(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    matches!(name, "CLAUDE.md" | "CLAUDE.local.md" | "AGENTS.md" | "MEMORY.md") || (path.contains("/.claude/") && path.contains("/memory/"))
-}
-
-fn str_of(v: &Value, key: &str) -> Option<String> {
-    v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
-}
-
 fn plain(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
@@ -391,25 +376,6 @@ fn output(r: &Value) -> String {
         (None, None) => r.as_str().map_or_else(|| serde_json::to_string_pretty(r).unwrap_or_default(), str::to_owned),
         (a, b) => [a, b].into_iter().flatten().collect::<Vec<_>>().join("\n"),
     }
-}
-
-fn first_line(s: &str) -> String {
-    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
-    let more = line.chars().count() > 200 || s.trim().lines().count() > 1;
-    line.chars().take(200).collect::<String>() + if more { " …" } else { "" }
-}
-
-fn cap(s: &str) -> String {
-    match s.char_indices().nth(MAX_TEXT) {
-        None => s.to_owned(),
-        Some((i, _)) => format!("{}\n… cut by Switchboard; the raw payload has the rest", &s[..i]),
-    }
-}
-
-/// FNV-1a: stable across versions, so stored hashes stay comparable.
-fn fnv(s: &str) -> String {
-    let h = s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    format!("{h:016x}")
 }
 
 #[cfg(test)]

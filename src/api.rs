@@ -140,7 +140,7 @@ async fn inbox(State(a): Ctx) -> Reply {
         v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
     }
     v["confirm_delete"] = json!(store.setting("confirm_delete")?.as_deref() != Some("0")); // on until turned off
-    v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!(h.capabilities()))).collect::<serde_json::Map<_, _>>().into();
+    v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!({"name": h.name(), "supports": h.capabilities()}))).collect::<serde_json::Map<_, _>>().into();
     Ok(Json(v))
 }
 
@@ -203,6 +203,8 @@ struct Settings {
     auto_projects: Option<bool>,
     /// Any of "project:1", "group:2" and "session:abc". Empty for no focus.
     focus: Option<Vec<String>>,
+    /// Hold everything back.
+    muted: Option<bool>,
 }
 
 async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
@@ -219,6 +221,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("auto_projects", s.auto_projects.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
+        ("muted", s.muted.map(flag)),
         ("focus", s.focus.map(|f| f.join("\n"))),
     ];
     for (k, v) in values {

@@ -1,6 +1,6 @@
 # The database
 
-Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 11. The schema itself is in `src/store.rs`.
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 12. The schema itself is in `src/store.rs`.
 
 There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
 
@@ -39,13 +39,13 @@ The main columns of `events`:
 | `session_id`, `agent_id`, `turn_id`, `tool_call_id` | Where it belongs. `agent_id` is empty for the main agent |
 | `cwd`, `project` | The folder it ran in, and that folder's repository |
 | `raw_ref` | The `raw` row it came from |
-| `ref_id` | The earlier event it answers. A request that nothing refers to is still waiting |
+| `ref_id` | The earlier event it answers. A request that nothing refers to is still waiting. A Codex call can have both a `tool_end` and a `tool_error`: the error was found later, and is the one that counts |
 
 ## What you decided
 
 | Table | One row is | Worth knowing |
 |---|---|---|
-| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is hidden or in the Trash | Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `last_looked` is no longer used |
+| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is hidden or in the Trash | Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
 | `projects` | A project: name, description, color, place on the canvas | `kept` marks one that stays while it is empty. `path` is no longer used |
 | `folders` | A folder, and the project that new sessions in it join | One project per folder. A folder without a row has none |
 | `session_groups` | A group inside a project | |

@@ -1,5 +1,5 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
-import { DID, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
+import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
 import { drawLine } from "./line.js";
 import { formatting, words } from "./markdown.js";
 
@@ -114,13 +114,13 @@ const CATEGORIES = ["user", "read", "edit", "execute", "network", "vcs", "delega
 function details(id, v) {
   const { event: e, intent, related, raw } = v;
   const d = e.detail;
-  const end = related.find((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
+  const end = related.findLast((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
   const out = end?.detail || d;
   const show = (title, text, cls = "") => text && [h("h4", {}, title), h("pre", { className: cls }, text)];
   const message = (title, text) => text && (formatting() ? [h("h4", {}, title), h("div", { className: "words" }, words(text))] : show(title, text));
   return h("div", { className: "detail" },
     e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
-    show("Command", d.command), !d.command && show("File", d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
+    show("Command", d.command), !d.command && show(d.paths ? "Files" : "File", d.paths?.join("\n") || d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
     d.old != null && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
     d.inferred && h("p", { className: "dim small" }, "You answered in the terminal. Switchboard worked this out from what happened next."),
@@ -142,7 +142,7 @@ function step(id, r, focus) {
   const isOpen = open.has(key);
   const toggle = () => { isOpen ? (open.delete(key), open.add("-" + key)) : (open.add(key), open.delete("-" + key)); context.refresh(); };
   // It has not happened if there is no result yet, or if it was denied.
-  const verb = e.kind === "tool_start" && (!r.end || outcome === "denied") ? { Ran: "Run", Edited: "Edit", Wrote: "Write" }[k.verb] || k.verb : k.verb;
+  const verb = e.kind === "tool_start" && (!r.end || outcome === "denied" || outcome === "refused") ? { Ran: "Run", Edited: "Edit", Wrote: "Write", Deleted: "Delete" }[k.verb] || k.verb : k.verb;
   const risky = (e.kind === "tool_start" || e.kind === "approval_requested") && (e.risk.level === "high" || e.risk.level === "critical");
   return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}`, "data-ts": e.ts },
     h("span", { className: "mark" }, icon(k.icon)),
@@ -246,11 +246,11 @@ async function state(id) {
         h("p", { className: "dim small" }, "What the agent is probably working from. Not its exact context: the system prompt, tool definitions and some messages are not visible here."))),
     h("div", { className: "layers" },
       s.base.kind === "summary"
-        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => [long(s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
+        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => !s.base.text ? h("p", { className: "dim" }, "This agent does not share its summary.") : [long(s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
             s.summary_changes && fold("diff" + id, "What changed from the previous summary", () => s.summary_changes.map((c) => h("pre", { className: c.sign === "+" ? "add" : "del" }, c.text || " ")))])
         : layer("sum", "user", "Your first prompt", "nothing has been compacted yet", () => h("div", { className: "quote" }, words(s.base.text || "Not recorded"))),
       s.possibly_dropped.length > 0 && layer("drop", "alert", `${count(s.possibly_dropped.length, "instruction")} possibly dropped`, "from the summary", () => [h("ul", {}, s.possibly_dropped.map((d) => h("li", {}, link(d.event_id, d.text)))), h("p", { className: "dim small" }, "Found by comparing words, so check before relying on it.")], true),
-      layer("ins", "book", s.instructions.length ? count(s.instructions.length, "instruction file") : "Instruction files", s.instructions.length ? "loaded" : "none recorded", () => s.instructions.length ? h("ul", { className: "lines" }, s.instructions.map((f) => h("li", { title: f.path }, link(f.event_id, f.path), f.before_compaction && h("span", { className: "dim small" }, " before the compaction")))) : h("p", { className: "dim" }, "None recorded")),
+      layer("ins", "book", s.instructions.length ? count(s.instructions.length, "instruction file") : "Instruction files", s.instructions.length ? "loaded" : "none recorded", () => s.instructions.length ? h("ul", { className: "lines" }, s.instructions.map((f) => h("li", { title: f.path }, link(f.event_id, f.path), f.before_compaction && h("span", { className: "dim small" }, " before the compaction")))) : h("p", { className: "dim" }, "None recorded. Not every agent reports them.")),
       layer("since", "clock", s.base.kind === "summary" ? "Since the compaction" : "Since then", `${count(s.since.prompts.length, "prompt")}, ${count(actions, "action")}, ${count(s.since.files.length, "file")} edited`, () => [did(s.since.actions), h("ul", { className: "lines" }, s.since.prompts.map((p) => h("li", {}, link(p.event_id, p.text))), s.since.files.map((f) => h("li", {}, h("code", {}, f))))]),
       s.plan && layer("plan", "check", "Plan", plan.length ? `${done} of ${plan.length} done` : "", () => plan.length ? h("ul", { className: "tasks" }, plan.map((t) => h("li", { className: t.status }, icon(t.status === "completed" ? "check" : t.status === "in_progress" ? "spark" : "dot"), t.content || t.activeForm))) : long(s.plan.text))),
   ];
@@ -330,7 +330,7 @@ function renderPlace(key, refresh) {
   const list = context.nodes().filter((n) => inside(key, n));
   const group = kindOf(key) === "group";
   const project = group && list.length ? keysOf(list[0]).project : null;
-  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
+  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`)), agentMark(n)); };
   const section = (title, note, ...inside) => h("section", { className: "members" }, h("h2", {}, title, h("span", { className: "dim small" }, note)), inside);
   // A dashed box, as on the map.
   const cluster = (g, rows) => h("div", { className: "members cluster", "data-tint": colorOf(g) }, h("h3", {}, h("a", { href: placeUrl(g), title: description(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
@@ -399,7 +399,7 @@ export async function render({ session: id, place, view, query }, refresh) {
         !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
-      h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label),
+      h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true)),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),

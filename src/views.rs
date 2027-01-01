@@ -90,14 +90,16 @@ pub struct Inbox {
     pub review_limit: usize,
     /// The projects, groups and sessions being focused on. Empty if there is no focus.
     pub focus: Vec<String>,
+    /// Everything is held back, whatever the focus is. Kept apart from it, so that the focus returns afterwards.
+    pub muted: bool,
 }
 
 pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
-    build_inbox(store, now, crate::layout::focus(store)?, false)
+    build_inbox(store, now, crate::layout::focus(store)?, crate::attention::muted(store)?, false)
 }
 
 /// Deleted sessions count only with `deleted`, except for critical approvals.
-fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Result<Inbox> {
+fn build_inbox(store: &Store, now: i64, focus: Vec<String>, muted: bool, deleted: bool) -> Result<Inbox> {
     let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
     let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
@@ -148,13 +150,13 @@ fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Re
     let to_review = items.iter().filter(|i| i.kind == "finished").count();
     let before = items.len();
     let keys: Vec<Key> = focus.iter().filter_map(|f| Key::parse(f)).collect();
-    if !keys.is_empty() {
-        items.retain(|i| is_critical(i) || keys.iter().any(|k| k.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place)));
+    if muted || !keys.is_empty() {
+        items.retain(|i| is_critical(i) || !muted && keys.iter().any(|k| k.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place)));
     }
     let held = before - items.len();
     items.sort_by_key(|i| (!is_critical(i), current.is_none() || i.place.project != current, i.since));
     let review_limit = store.setting("review_limit")?.and_then(|s| s.parse().ok()).unwrap_or(3);
-    Ok(Inbox { items, held, working, to_review, review_limit, focus })
+    Ok(Inbox { items, held, working, to_review, review_limit, focus, muted })
 }
 
 pub fn ended(store: &Store, session: &str) -> Result<bool> {
@@ -286,7 +288,7 @@ fn hidden(store: &Store, session: &str) -> Result<bool> {
 /// ones the user hid. `all` adds the rest.
 pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
-    for i in build_inbox(store, now, vec![], false)?.items {
+    for i in build_inbox(store, now, vec![], false, false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
@@ -313,7 +315,9 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
 /// Finished actions by category. One that is waiting or was denied has not happened.
 fn carried_out<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<&'static str, usize> {
     let mut counts = HashMap::new();
-    for e in events.filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError) && e.detail_str("outcome") != Some("denied")) {
+    let mut seen = HashSet::new();
+    // A call has two ends if it turned out later that it had failed.
+    for e in events.filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError) && !matches!(e.detail_str("outcome"), Some("denied" | "refused")) && seen.insert(e.ref_id.unwrap_or(-e.id))) {
         *counts.entry(e.category.as_str()).or_default() += 1;
     }
     counts
@@ -436,18 +440,21 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
 
     let mut files: Vec<Line> = vec![];
     for e in new.iter().filter(|e| e.kind == Kind::ToolEnd && matches!(e.category, Category::Edit | Category::Memory)) {
-        let Some(path) = e.detail_str("path") else { continue };
-        let path = relative(path, e.cwd.as_deref());
-        // Moves a file edited again to the end, so the latest edits are the ones shown.
-        let mut l = files.iter().position(|l| l.text == path).map_or(Line { text: path, events: vec![] }, |i| files.remove(i));
-        l.events.push(e.id);
-        files.push(l);
+        for path in e.paths() {
+            let path = relative(path, e.cwd.as_deref());
+            // Moves a file edited again to the end, so the latest edits are the ones shown.
+            let mut l = files.iter().position(|l| l.text == path).map_or(Line { text: path, events: vec![] }, |i| files.remove(i));
+            l.events.push(e.id);
+            files.push(l);
+        }
     }
 
     let hash = |e: &Event| e.detail_str("input_hash").map(str::to_owned);
+    // Calls with an error. Any other end they have was recorded before the error was known.
+    let corrected: HashSet<Option<i64>> = events.iter().filter(|e| e.kind == Kind::ToolError).map(|e| e.ref_id).collect();
     let failed: Vec<&&Event> = new.iter().filter(|e| e.kind == Kind::ToolError && e.detail_str("outcome") == Some("failed")).collect();
     let (fixed, broken): (Vec<&&Event>, Vec<&&Event>) =
-        failed.into_iter().partition(|f| events.iter().any(|e| e.kind == Kind::ToolEnd && e.ts > f.ts && hash(e) == hash(f)));
+        failed.into_iter().partition(|f| events.iter().any(|e| e.kind == Kind::ToolEnd && e.ts > f.ts && hash(e) == hash(f) && !corrected.contains(&e.ref_id)));
     let mut failures: Vec<Line> = broken.iter().map(|e| line(e, &e.summary)).collect();
     failures.extend(new.iter().filter(|e| e.kind == Kind::TurnEnd && e.detail_str("outcome") == Some("failed")).map(|e| line(e, &e.summary)));
 
@@ -459,7 +466,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         .collect();
 
     // A card shows its needs whatever the focus is.
-    let needs: Vec<InboxItem> = build_inbox(store, now, vec![], true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let needs: Vec<InboxItem> = build_inbox(store, now, vec![], false, true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
     let status = match needs.first() {
         Some(n) => n.kind,
         None => phase(store, session, last.ts, now)?,
@@ -545,7 +552,7 @@ impl Filter {
             && self.actor.is_none_or(|a| e.actor == a)
             && self.risk.is_none_or(|r| e.risk.level >= r)
             && self.agent.as_ref().is_none_or(|a| e.agent_id.as_deref().unwrap_or("main") == a)
-            && (q.is_none() || has(Some(&e.summary)) || has(e.detail_str("path")) || has(e.detail_str("command")) || has(e.detail_str("text")))
+            && (q.is_none() || has(Some(&e.summary)) || e.paths().into_iter().any(|p| has(Some(p))) || has(e.detail_str("command")) || has(e.detail_str("text")))
             && self.since.is_none_or(|t| e.ts >= t)
             && self.until.is_none_or(|t| e.ts <= t)
             && match self.preset.as_deref() {
@@ -673,7 +680,9 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
         Some(c) => json!({"kind": "summary", "event_id": c.id, "ts": c.ts, "trigger": c.detail["trigger"], "text": summary(c)}),
         None => json!({"kind": "first_prompt", "event_id": prompts.first().map(|p| p.id), "text": prompts.first().and_then(|p| p.detail_str("text"))}),
     };
-    let changed = compactions.len().checked_sub(2).map(|i| {
+    // Not every harness shares the summary, and then there is nothing to compare.
+    let known = compactions.iter().rev().take(2).filter(|c| !summary(c).is_empty()).count();
+    let changed = compactions.len().checked_sub(2).filter(|_| known == 2).map(|i| {
         let (a, b) = (summary(compactions[i]), summary(compactions[i + 1]));
         similar::TextDiff::from_lines(&a, &b)
             .iter_all_changes()
@@ -681,7 +690,7 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
             .map(|c| json!({"sign": c.tag().to_string(), "text": c.value().trim_end()}))
             .collect::<Vec<_>>()
     });
-    let dropped: Vec<Value> = compactions.last().map_or(vec![], |c| {
+    let dropped: Vec<Value> = compactions.last().filter(|c| !summary(c).is_empty()).map_or(vec![], |c| {
         let s = summary(c);
         prompts
             .iter()
@@ -701,12 +710,13 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
     }
 
     let after: Vec<&Event> = events.iter().filter(|e| e.ts > since).collect();
-    let mut edited: Vec<String> = after.iter().filter(|e| e.kind == Kind::ToolEnd && e.category == Category::Edit).filter_map(|e| e.detail_str("path").map(str::to_owned)).collect();
+    let mut edited: Vec<String> = after.iter().filter(|e| e.kind == Kind::ToolEnd && e.category == Category::Edit).flat_map(|e| e.paths()).map(str::to_owned).collect();
     edited.sort();
     edited.dedup();
     let counts = carried_out(after.iter().copied());
-    let used: Option<i64> = store.db.query_row("SELECT context_used FROM sessions WHERE session_id = ?", [session], |r| r.get(0)).optional()?.flatten();
-    let window = events.iter().rev().find_map(|e| e.detail["context_window"].as_i64());
+    let (used, window): (Option<i64>, Option<i64>) =
+        store.db.query_row("SELECT context_used, context_window FROM sessions WHERE session_id = ?", [session], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+    let window = window.or_else(|| events.iter().rev().find_map(|e| e.detail["context_window"].as_i64()));
 
     Ok(Some(json!({
         "project": events.last().and_then(|e| e.project.as_deref()),
@@ -730,11 +740,15 @@ fn plan(events: &[Event]) -> Option<Value> {
     let mut tasks: Vec<Value> = vec![];
     let mut out = None;
     for e in events.iter().filter(|e| e.kind == Kind::ToolEnd) {
-        match e.detail_str("tool") {
-            Some("TodoWrite") => out = Some(json!({"event_id": e.id, "items": e.detail["plan"]})),
-            Some("ExitPlanMode") => out = Some(json!({"event_id": e.id, "text": e.detail["plan_text"]})),
-            Some("TaskCreate") => tasks.push(json!({"id": e.detail["task_id"], "content": e.detail["task"]["subject"], "status": "pending"})),
-            Some("TaskUpdate") => {
+        // By what the event holds and not by the tool's name, which differs between harnesses.
+        let d = &e.detail;
+        match () {
+            _ if d["plan"].is_array() => out = Some(json!({"event_id": e.id, "items": d["plan"]})),
+            _ if d["plan_text"].is_string() => out = Some(json!({"event_id": e.id, "text": d["plan_text"]})),
+            _ if d["task"]["subject"].is_string() && d["task"]["taskId"].is_null() => {
+                tasks.push(json!({"id": d["task_id"], "content": d["task"]["subject"], "status": "pending"}));
+            }
+            _ if d["task"]["taskId"].is_string() => {
                 for t in tasks.iter_mut().filter(|t| t["id"] == e.detail["task"]["taskId"]) {
                     for (from, to) in [("status", "status"), ("subject", "content")] {
                         if e.detail["task"][from].is_string() {
@@ -875,6 +889,13 @@ pub mod tests {
         crate::layout::shift(&s, &Key::Session("old-other".into()), "session:new-other").unwrap();
         s.set("focus", "group:1").unwrap();
         assert_eq!(order(&s), ["critical", "old-other", "new-other"]);
+
+        s.set("muted", "1").unwrap();
+        assert_eq!(order(&s), ["critical"], "muting holds the focus too");
+        assert_eq!(inbox(&s, 5000).unwrap().held, 3);
+        assert_eq!(overview(&s, 5000, false).unwrap().len(), 4, "the map still shows them");
+        s.set("muted", "0").unwrap();
+        assert_eq!(order(&s), ["critical", "old-other", "new-other"], "the focus is back");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! `sb daemon`: takes events from the socket, stores them, and serves the UI.
 use crate::event::SCHEMA_VERSION;
+use crate::adapter::Source;
 use crate::ingest::Ingest;
 use crate::paths::{self, Paths};
 use crate::risk::{Rules, Rulesets};
@@ -9,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,6 +21,8 @@ use tokio::sync::broadcast;
 const MAX_MESSAGE: u64 = 64 << 20;
 /// Only the end of a long transcript is needed: older calls were linked at earlier turns.
 const TRANSCRIPT_TAIL: u64 = 8 << 20;
+/// A watched transcript that has not grown for this long is left alone until its session's next hook.
+const FOLLOW_FOR: i64 = 3_600_000;
 
 #[cfg(target_os = "macos")]
 type ModeT = u16;
@@ -28,12 +32,22 @@ type ModeT = u32;
 pub struct App {
     store: Mutex<Store>,
     ingest: Mutex<Ingest>,
+    /// Transcripts being watched, by path.
+    following: Mutex<HashMap<String, Follow>>,
     pub updates: broadcast::Sender<Value>,
     pub token: String,
     pub port: u16,
     /// Where the user's own rule file would be.
     pub rules_file: PathBuf,
     pub home: PathBuf,
+}
+
+/// How much of a transcript has been read.
+struct Follow {
+    harness: String,
+    from: Source,
+    read_to: u64,
+    grew: i64,
 }
 
 /// A message on the socket. Out-of-tree event sources use the same format.
@@ -111,14 +125,18 @@ impl App {
         }
         self.announce(&store, out.critical)?;
         let _ = self.updates.send(json!({"type": "change", "session_id": out.session_id}));
-        for (harness, session, path) in out.transcripts {
-            let app = self.clone();
+        if let Some(from) = out.follow {
+            let mut all = self.following.lock().unwrap_or_else(|e| e.into_inner());
+            all.entry(from.path.clone()).or_insert_with(|| Follow { harness: m.harness.clone(), from, read_to: 0, grew: now() });
+        }
+        for from in out.transcripts {
+            let (app, harness) = (self.clone(), m.harness.clone());
             tokio::spawn(async move {
                 // The harness writes the transcript slightly after the hook runs.
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 let _ = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = app.transcript(&harness, &session, &path) {
-                        eprintln!("sb: transcript {path}: {e:#}");
+                    if let Err(e) = app.transcript(&harness, &from) {
+                        eprintln!("sb: transcript {}: {e:#}", from.path);
                     }
                 })
                 .await;
@@ -127,29 +145,59 @@ impl App {
         Ok(())
     }
 
-    fn transcript(&self, harness: &str, session: &str, path: &str) -> Result<()> {
-        if !path.ends_with(".jsonl") {
+    fn transcript(&self, harness: &str, from: &Source) -> Result<()> {
+        self.read_transcript(harness, from, 0)?;
+        if from.agent_id.is_none() && self.store().setting("archive_all")?.as_deref() == Some("1") {
+            self.archive(&from.session_id, true)?;
+        }
+        let _ = self.updates.send(json!({"type": "change", "session_id": from.session_id}));
+        Ok(())
+    }
+
+    /// Reads a transcript from a position, and returns where its last whole line ended.
+    fn read_transcript(&self, harness: &str, from: &Source, start: u64) -> Result<u64> {
+        if !from.path.ends_with(".jsonl") {
             bail!("not a transcript");
         }
-        let mut f = std::fs::File::open(path)?;
-        let len = f.metadata()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))?;
+        let mut f = std::fs::File::open(&from.path)?;
+        let start = start.max(f.metadata()?.len().saturating_sub(TRANSCRIPT_TAIL));
+        f.seek(SeekFrom::Start(start))?;
         let mut buf = vec![];
         f.read_to_end(&mut buf)?;
-        let text = String::from_utf8_lossy(&buf);
-        let ingest = self.ingest();
-        ingest.transcript(&self.store(), harness, session, &text)?;
-        drop(ingest);
-        if self.store().setting("archive_all")?.as_deref() == Some("1") {
-            self.archive(session, true)?;
+        let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        self.ingest().transcript(&self.store(), harness, from, &String::from_utf8_lossy(&buf))?;
+        Ok(start + whole as u64)
+    }
+
+    /// Reads what was added to the watched transcripts.
+    fn follow(&self) {
+        let due: Vec<(String, Source, u64)> = {
+            let mut all = self.following.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|_, f| now() - f.grew < FOLLOW_FOR);
+            all.values().map(|f| (f.harness.clone(), f.from.clone(), f.read_to)).collect()
+        };
+        for (harness, from, read_to) in due {
+            if std::fs::metadata(&from.path).map_or(0, |m| m.len()) <= read_to {
+                continue;
+            }
+            match self.read_transcript(&harness, &from, read_to) {
+                Ok(end) => {
+                    if end == read_to {
+                        continue; // only part of a line so far
+                    }
+                    if let Some(f) = self.following.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&from.path) {
+                        (f.read_to, f.grew) = (end, now());
+                    }
+                    let _ = self.updates.send(json!({"type": "change", "session_id": from.session_id}));
+                }
+                Err(e) => eprintln!("sb: transcript {}: {e:#}", from.path),
+            }
         }
-        let _ = self.updates.send(json!({"type": "change", "session_id": session}));
-        Ok(())
     }
 
     /// Saves a conversation to the archive. None if there is no transcript to save.
     pub fn archive(&self, session: &str, auto: bool) -> Result<Option<i64>> {
-        let last = self.store().events("id = (SELECT MAX(id) FROM events WHERE session_id = ?)", &[&session])?.pop();
+        let last = self.store().events("id = (SELECT MAX(id) FROM events WHERE session_id = ? AND agent_id IS NULL)", &[&session])?.pop();
         let Some(last) = last else { return Ok(None) };
         let Some(raw) = self.store().raw(last.raw_ref)? else { return Ok(None) };
         let all = crate::adapter::all();
@@ -210,6 +258,7 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let app = Arc::new(App {
         store: Mutex::new(store),
         ingest: Mutex::new(Ingest::new(rules, home.clone())),
+        following: Mutex::default(),
         updates: broadcast::channel(256).0,
         token: paths.secret("token")?,
         port,
@@ -227,6 +276,8 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
         let mut every = tokio::time::interval(Duration::from_secs(5));
         loop {
             every.tick().await;
+            let app = ticker.clone();
+            let _ = tokio::task::spawn_blocking(move || app.follow()).await;
             if let Err(e) = ticker.tick() {
                 eprintln!("sb: {e:#}");
             }

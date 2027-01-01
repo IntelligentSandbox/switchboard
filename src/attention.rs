@@ -39,6 +39,11 @@ pub fn load(store: &Store, now: i64) -> Result<Attention> {
     })
 }
 
+/// Nothing may interrupt, except critical approvals if their notifications are on.
+pub fn muted(store: &Store) -> Result<bool> {
+    Ok(number(store, "muted")? == Some(1))
+}
+
 /// The user opened a session. Ends a break and makes its project the current one.
 pub fn opened(store: &Store, session: &str, project: Option<&str>, now: i64) -> Result<()> {
     if load(store, now)?.on_break {
@@ -64,9 +69,9 @@ pub fn acted(store: &Store, session: &str, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// True once per break, when it begins and something is waiting for it.
+/// True once per break, when it begins and something is waiting for it. While muted it waits until that ends.
 pub fn announce_break(store: &Store, waiting: usize, now: i64) -> Result<bool> {
-    let due = waiting > 0 && load(store, now)?.on_break && number(store, "break_announced")? != Some(1);
+    let due = waiting > 0 && !muted(store)? && load(store, now)?.on_break && number(store, "break_announced")? != Some(1);
     if due {
         store.set("break_announced", "1")?;
     }
@@ -93,6 +98,16 @@ mod tests {
         assert!(!load(&s, 32 * MIN).unwrap().on_break, "another session does not count");
         acted(&s, "a", 33 * MIN).unwrap();
         assert!(announce_break(&s, 1, 33 * MIN).unwrap());
+    }
+
+    #[test]
+    fn a_break_is_not_announced_while_muted() {
+        let s = Store::memory();
+        load(&s, 0).unwrap();
+        s.set("muted", "1").unwrap();
+        assert!(!announce_break(&s, 2, 26 * MIN).unwrap());
+        s.set("muted", "0").unwrap();
+        assert!(announce_break(&s, 2, 27 * MIN).unwrap());
     }
 
     #[test]

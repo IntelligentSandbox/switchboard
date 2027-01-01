@@ -248,6 +248,7 @@ pub struct Action<'a> {
     pub command: Option<&'a str>,
     pub reads: Vec<&'a str>,
     pub writes: Vec<&'a str>,
+    pub deletes: Vec<&'a str>,
     /// Text before and after an edit.
     pub change: Option<(&'a str, &'a str)>,
 }
@@ -328,7 +329,18 @@ impl Rules {
                 writes: a.writes.iter().map(known).collect(),
                 cwd: Some(place.cwd.to_owned()),
             };
-            return (category, self.finish(category, self.fire(&unit, category, a, place)));
+            // Deleting with an edit tool is judged like `rm`.
+            let removals = a.deletes.iter().map(|p| {
+                let cmd = Cmd { program: "rm".into(), args: vec![known(p)], ..Default::default() };
+                Unit { cmd: Some(cmd), reads: vec![], writes: vec![known(p)], cwd: Some(place.cwd.to_owned()) }
+            });
+            let mut fired: Vec<Fired> = vec![];
+            for u in std::iter::once(unit).chain(removals) {
+                fired.extend(self.fire(&u, category, a, place));
+            }
+            let mut seen = std::collections::HashSet::new();
+            fired.retain(|f| seen.insert(f.rule.clone()));
+            return (category, self.finish(category, fired));
         };
         match shell::parse(command, place.cwd, place.home) {
             Err(e) => {
