@@ -3,6 +3,8 @@ import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, descr
 import { changedBy, changes as diffs, flagChips, partName, partUrl } from "./changes.js";
 import { drawLine } from "./line.js";
 import { formatting, words } from "./markdown.js";
+import { answering, asker, asks as headed, controls, what } from "./requests.js";
+import { Live } from "./terminal.js";
 
 const panel = document.getElementById("panel");
 const enc = encodeURIComponent;
@@ -45,20 +47,32 @@ function stated(intent, id) {
 
 const options = (qs) => (qs || []).map((q) => [qs.length > 1 && h("p", {}, q.question), h("div", { className: "options" }, (q.options || []).map((o) => h("div", { title: o.description || "" }, h("strong", {}, o.label), o.description && h("span", { className: "dim" }, brief(o.description, 90)))))]);
 
+let dock = null; // the open session's terminal, under everything else. It stays in place while the rest is redrawn
+function docked(id) {
+  if (dock && dock.session !== id) { dock.dispose(); dock = null; }
+  if (id && !dock) { dock = new Live(id, { toast: (t) => context.toast(t) }); panel.append(dock.el); }
+}
+/** Replaces everything in the panel except the terminal. */
+function redrawn(...parts) {
+  for (const el of [...panel.children]) if (el !== dock?.el) el.remove();
+  panel.prepend(...parts);
+}
+
 /** The one thing this session needs. */
-function need(item, more, id) {
+function need(item, more, id, c) {
   const st = statusOf(item.kind, item.level);
   const e = item.event;
   const asks = item.kind === "approval" || item.kind === "question";
+  const rest = [h("button", { onclick: () => context.clear(item), title: asks ? "Takes this out of your queue without answering it. Use it if the request is no longer on screen in the terminal" : "Takes this out of your queue. From then on, only what happens afterwards counts as new" }, asks ? "Dismiss" : "Mark reviewed", h("kbd", {}, "d")),
+    more > 0 && h("span", { className: "dim small" }, `and ${more} more after this`)];
   return h("section", { className: "need " + st.tone },
-    h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, `${st.label} · ${ago(item.since)}`), h("h2", {}, item.kind === "finished" ? "Finished. Is it what you wanted?" : headline(item)))),
-    item.kind === "approval" && [h("pre", {}, e.detail.command || e.detail.path || e.summary), h("p", { className: "small dim" }, "in ", h("code", {}, e.cwd)), meter(e.risk), stated(item.intent, e.id),
+    h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, `${st.label} · ${ago(item.since)}`, asker(item)), h("h2", {}, item.kind === "finished" ? "Finished. Is it what you wanted?" : headed(item)))),
+    item.kind === "approval" && [what(e), h("p", { className: "small dim" }, "in ", h("code", {}, e.cwd)), meter(e.risk), stated(item.intent, e.id),
       e.risk.rules.length > 0 && fold(`rules${e.id}`, "Why it is flagged", () => rules(e.risk))],
-    item.kind === "question" && options(e.detail.questions),
+    item.kind === "question" && !c.answerable.includes(e.id) && options(e.detail.questions),
+    asks && controls(item, { answerable: c.answerable, terminal: c.terminal, redraw: context.refresh, done: context.redraw, toast: context.toast, extra: rest }),
     (item.kind === "finished" || item.kind === "failure") && e.detail.message && said("say" + e.id, e.detail.message, h("a", { href: sessionUrl(id, "timeline", { focus: e.id }) }, "Read it in the timeline")),
-    h("div", { className: "row-actions" }, asks && h("span", { className: "hint" }, icon("terminal"), "Answer in the terminal"),
-      h("button", { onclick: () => context.clear(item), title: asks ? "Takes this out of your queue without answering it. Use it if the request is no longer on screen in the terminal" : "Takes this out of your queue. From then on, only what happens afterwards counts as new" }, asks ? "Dismiss" : "Mark reviewed", h("kbd", {}, "d")),
-      more > 0 && h("span", { className: "dim small" }, `and ${more} more after this`)));
+    !asks && h("div", { className: "row-actions" }, rest));
 }
 
 /** What the agent did, as one bar split by kind of action. */
@@ -107,8 +121,10 @@ async function now(id, query, c) {
   const yours = tile(id, "yours", "user", "from you", c.yours, { preset: "mine" });
   const st = statusOf(c.status);
   return [
-    c.needs.length ? need(c.needs[0], c.needs.length - 1, id) : h("section", { className: "need calm" }, h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, st.label), h("h2", {}, "Nothing needed from you")))),
+    c.needs.length ? need(c.needs[0], c.needs.length - 1, id, c) : h("section", { className: "need calm" }, h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, st.label), h("h2", {}, "Nothing needed from you")))),
     changes(id, c, [files, fails, yours]),
+    !c.terminal && !c.trashed && h("section", { className: "last" }, c.last_message && c.needs[0]?.kind !== "finished" && [h("h3", {}, "What it said last"), said("last" + id, c.last_message, null)],
+      h("p", { className: "dim small" }, icon("terminal"), c.status === "ended" ? "This session has ended, so there is no terminal." : "Start the agent in herdr or tmux to use its terminal here.")),
     h("label", { className: "sticky", title: "Only you see this. It is here when you come back to the session" }, icon("note"), h("input", { id: "note", value: c.note || "", maxLength: 500, placeholder: "Leave yourself a note for next time", "aria-label": "Note to self", onchange: (e) => api(`/sessions/${enc(id)}/note`, { text: e.target.value }) })),
     c.incomplete && h("p", { className: "dim small" }, "Switchboard was not running when this session started, so the beginning is missing."),
   ];
@@ -283,6 +299,7 @@ async function state(id) {
 
 let shown = ""; // which session and tab is on screen
 let latest = 0;
+let asking = null; // the request on screen
 let due = false; // the user did something that is not drawn yet
 let wide = null; // the user's choice, or null to follow the view: the line needs the room
 /** Whether a session stays on the map. Exactly one of the three is on. */
@@ -292,6 +309,7 @@ const keeping = (id, now) => h("div", { className: "seg small", role: "group", "
   ["hide", "Hide", "Off the canvas, unless something new happens in it. After 14 days without activity it moves to the Trash"],
 ].map(([v, text, hint]) => h("button", { title: hint, "aria-pressed": String(v === now), onclick: () => v !== now && context.keep(id, v) }, text)));
 const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
+const hasTerminal = (view, c) => !(view in { timeline: 1, state: 1, changes: 1 }) && c.terminal && !c.trashed;
 
 /** Where something is, from the outside in. */
 const crumbs = (keys, here) => h("div", { className: "path" }, keys.filter(Boolean).map((k) => [h("a", { href: placeUrl(k), title: `Open this ${kindOf(k)}: ${name(k)}` }, name(k)), h("span", { className: "slash", "aria-hidden": "true" }, "›")]), h("span", {}, here));
@@ -368,9 +386,10 @@ function renderPlace(key, refresh) {
   const loose = group ? list : list.filter((n) => !n.group);
   const top = same ? panel.querySelector(".scroll")?.scrollTop : 0;
   const active = same && panel.contains(document.activeElement) ? [...panel.querySelectorAll("a, button")].indexOf(document.activeElement) : -1;
-  panel.classList.remove("wide");
+  panel.classList.remove("wide", "live");
   panel.hidden = false;
-  panel.replaceChildren(
+  docked(null);
+  redrawn(
     h("header", { className: "plain" },
       h("div", { className: "crumbs" }, crumbs([project], group ? "Group" : "Project"), list.length > 0 && focusButton(key, context.focus(), context.toggleFocus), known(key) && paintButton(key, colorOf(key)), (size(key) > 0 || kept(key)) && deleteButton(key), close()),
       known(key) ? heading(key, name(key), renamed(key) ? name(key) : "", name(key)) : h("h1", {}, `This ${kindOf(key)} is gone`),
@@ -398,6 +417,7 @@ export async function render({ session: id, place, view, query }, refresh) {
   picking = null;
   if (!id) {
     panel.hidden = true; // what it showed stays while it closes
+    docked(null);
     shown = "";
     return null;
   }
@@ -405,7 +425,11 @@ export async function render({ session: id, place, view, query }, refresh) {
   if (shown !== id + view) picked.delete(id);
   const body = await { "": now, timeline, state, changes: (...a) => diffs(context, ...a) }[view in { timeline: 1, state: 1, changes: 1 } ? view : ""](id, query, c);
   if (mine !== latest || route_changed(id)) return null;
-  if (refresh && panel.contains(document.activeElement) && document.activeElement.matches("input")) return c; // do not disturb typing
+  const asked = c.needs[0]?.event.id ?? null;
+  // Do not disturb typing, unless what it was about is gone.
+  if (refresh && panel.contains(document.activeElement) && document.activeElement.matches("input") && !answering(panel)) return c;
+  if (refresh && answering(panel) && asked === asking) return c;
+  asking = asked;
   if (!due && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
   due = false;
   const st = statusOf(c.status, c.needs[0]?.level);
@@ -420,9 +444,11 @@ export async function render({ session: id, place, view, query }, refresh) {
   const track = same && panel.querySelector(".track");
   const left = track ? (track.scrollLeft + track.clientWidth >= track.scrollWidth - 4 ? Infinity : track.scrollLeft) : Infinity;
   panel.classList.toggle("wide", isWide(view));
+  panel.classList.toggle("live", hasTerminal(view, c));
   const focused = panel.contains(document.activeElement) ? [...panel.querySelectorAll("a, button, summary")].indexOf(document.activeElement) : -1;
   panel.hidden = false;
-  panel.replaceChildren(
+  docked(hasTerminal(view, c) ? id : null);
+  redrawn(
     h("header", {},
       h("div", { className: "crumbs" }, crumbs([c.project && "project:" + c.project, c.group && "group:" + c.group], "Session"),
         focusButton(key, context.focus(), context.toggleFocus), paintButton(key, c.color),

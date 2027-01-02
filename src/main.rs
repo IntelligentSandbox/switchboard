@@ -10,12 +10,14 @@ mod install;
 mod layout;
 mod paths;
 mod redact;
+mod requests;
 mod risk;
 mod rust;
 mod shell;
 mod shim;
 mod snapshot;
 mod store;
+mod terminal;
 mod trash;
 mod views;
 

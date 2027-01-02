@@ -178,14 +178,17 @@ pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
     Ok(store.events("id = (SELECT id FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user' ORDER BY ts, id LIMIT 1)", &[&session])?.pop())
 }
 
-/// An event without its large fields. `keep_message` keeps the agent's closing message.
-pub fn light(e: &Event, keep_message: bool) -> Value {
+/// An event without its large fields. `inbox` keeps what is needed to decide: the agent's closing message, and
+/// everything that a request would do.
+pub fn light(e: &Event, inbox: bool) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or_default();
     if let Some(d) = v["detail"].as_object_mut() {
-        for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
-            d.shift_remove(k);
+        if !inbox || e.kind != Kind::ApprovalRequested {
+            for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
+                d.shift_remove(k);
+            }
         }
-        if !keep_message {
+        if !inbox {
             d.shift_remove("message");
         }
     }
@@ -433,6 +436,8 @@ pub struct Card {
     pub counts: HashMap<&'static str, usize>,
     pub needs: Vec<InboxItem>,
     pub status: &'static str,
+    /// What the main agent said at the end of its latest turn.
+    pub last_message: Option<String>,
     /// The recording starts partway through the session.
     pub incomplete: bool,
     /// Its entry in the archive, if saved.
@@ -507,6 +512,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         counts,
         needs,
         status,
+        last_message: events.iter().rev().find(|e| e.kind == Kind::TurnEnd).and_then(|e| e.detail_str("message")).map(str::to_owned),
         incomplete: incomplete(&events),
         archived: archive::of_session(store, session)?,
     }))
@@ -533,7 +539,11 @@ pub fn user_state(store: &Store, session: &str) -> Result<Mine> {
 /// When the user last marked this session's work as reviewed.
 fn last_reviewed(store: &Store, session: &str) -> Result<Option<i64>> {
     let mut q = store.db.prepare_cached("SELECT MAX(c.ts) FROM cleared c JOIN events e ON e.id = c.event_id WHERE e.session_id = ? AND e.kind = 'turn_end'")?;
-    Ok(q.query_row([session], |r| r.get(0))?)
+    let marked: Option<i64> = q.query_row([session], |r| r.get(0))?;
+    // Answering it counts too.
+    let mut q = store.db.prepare_cached("SELECT reviewed FROM sessions WHERE session_id = ?")?;
+    let replied: Option<i64> = q.query_row([session], |r| r.get(0)).optional()?.flatten();
+    Ok(marked.max(replied))
 }
 
 fn relative(path: &str, cwd: Option<&str>) -> String {

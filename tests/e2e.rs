@@ -1,117 +1,14 @@
 //! Runs the real binary against temporary home directories.
+mod common;
+use common::*;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-
-const SB: &str = env!("CARGO_BIN_EXE_sb");
-
-fn sb(home: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(SB);
-    c.args(args).env("HOME", home).env("SB_HOME", home.join("sb")).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
-    c
-}
-
-fn hook(home: &Path, payload: &str) -> (Output, Duration) {
-    let t = Instant::now();
-    let mut c = sb(home, &["hook", "claude-code"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    c.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
-    (c.wait_with_output().unwrap(), t.elapsed())
-}
-
-fn silent(o: &Output) {
-    assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
-}
-
-struct Daemon {
-    child: Child,
-    port: u16,
-    token: String,
-}
-
-impl Daemon {
-    fn start(home: &Path) -> Self {
-        let mut child = sb(home, &["daemon", "--port", "0"]).stdout(Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        assert!(!line.contains("token="), "the token must not end up in the log: {line}");
-        let url = String::from_utf8(sb(home, &["open", "--print"]).output().unwrap().stdout).unwrap();
-        let (addr, token) = url.trim().rsplit_once("/#token=").expect(&url);
-        Daemon { child, port: addr.rsplit(':').next().unwrap().parse().unwrap(), token: token.into() }
-    }
-
-    fn request(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
-        self.request_with(method, path, headers, "")
-    }
-
-    /// An authorized call with a JSON body.
-    fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let auth = format!("Bearer {}", self.token);
-        let (status, text) = self.request_with(method, path, &[("Authorization", &auth), ("Content-Type", "application/json")], &body.to_string());
-        (status, serde_json::from_str(&text).unwrap_or_default())
-    }
-
-    fn request_with(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let host = format!("127.0.0.1:{}", self.port);
-        let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
-        if !headers.iter().any(|h| h.0 == "Host") {
-            req += &format!("Host: {host}\r\n");
-        }
-        for (k, v) in headers {
-            req += &format!("{k}: {v}\r\n");
-        }
-        s.write_all((req + "\r\n" + body).as_bytes()).unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
-        let (head, body) = out.split_once("\r\n\r\n").unwrap();
-        (head.split(' ').nth(1).unwrap().parse().unwrap(), body.to_owned())
-    }
-
-    fn get(&self, path: &str) -> Value {
-        let (status, body) = self.request("GET", path, &[("Authorization", &format!("Bearer {}", self.token))]);
-        assert_eq!(status, 200, "{body}");
-        serde_json::from_str(&body).unwrap()
-    }
-
-    /// Events are handled just after the shim exits, so give them a moment.
-    fn until(&self, path: &str, ok: impl Fn(&Value) -> bool) -> Value {
-        let end = Instant::now() + Duration::from_secs(5);
-        loop {
-            let v = self.get(path);
-            if ok(&v) {
-                return v;
-            }
-            assert!(Instant::now() < end, "{path}: {v:#}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn kill(mut self) {
-        self.child.kill().unwrap(); // SIGKILL
-        self.child.wait().unwrap();
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn payload(session: &str, event: &str, extra: Value) -> String {
-    let mut v = json!({"session_id": session, "hook_event_name": event, "cwd": "/", "prompt_id": "p1"});
-    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-    v.to_string()
-}
 
 #[test]
 fn hook_is_silent_without_a_daemon() {
@@ -335,11 +232,11 @@ fn sessions_can_be_named_grouped_and_focused() {
 fn rules_can_change_while_agents_run() {
     let home = TempDir::new().unwrap();
     let d = Daemon::start(home.path());
+    let held = std::cell::RefCell::new(vec![]); // the requests stay open until the end
     let ask = |s: &str, command: &str| {
         let tool = json!({"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": format!("c-{s}")});
-        for e in ["PreToolUse", "PermissionRequest"] {
-            silent(&hook(home.path(), &payload(s, e, tool.clone())).0);
-        }
+        silent(&hook(home.path(), &payload(s, "PreToolUse", tool.clone())).0);
+        held.borrow_mut().push(Held::start(home.path(), &payload(s, "PermissionRequest", tool)));
     };
     let level = |s: &str| {
         let inbox = d.until("/api/v1/inbox", |v| v["items"].as_array().unwrap().iter().any(|i| i["event"]["session_id"] == s));
@@ -473,6 +370,33 @@ fn installs_for_every_agent_it_finds() {
     assert!(run(&["uninstall", "--yes"]).status.success());
     assert!(!codex.exists());
     assert_eq!(fs::read_to_string(&claude).unwrap(), "{}");
+}
+
+/// An earlier version gave every hook five seconds and did not know about forms.
+#[test]
+fn install_brings_old_hooks_up_to_date() {
+    let home = TempDir::new().unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    let mine = "{\n  \"model\": \"opus\"   }\n";
+    fs::write(&settings, mine).unwrap();
+    let run = |args: &[&str]| sb(home.path(), args).output().unwrap();
+    let hooks = || serde_json::from_str::<Value>(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert!(run(&["install", "--yes"]).status.success());
+    let new = hooks();
+    assert_eq!(new["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 86400);
+
+    let mut old = new.clone();
+    old["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = json!(5);
+    old["hooks"].as_object_mut().unwrap().remove("Elicitation");
+    fs::write(&settings, old.to_string()).unwrap();
+    assert!(run(&["install", "--yes"]).status.success());
+    assert_eq!(hooks(), new);
+    let again = run(&["install", "--yes"]);
+    assert!(again.status.success() && hooks() == new, "nothing is added twice");
+
+    assert!(run(&["uninstall", "--yes"]).status.success());
+    assert_eq!(hooks(), json!({"model": "opus"}));
 }
 
 /// Codex says only in its transcript that a command failed, or that the model did.

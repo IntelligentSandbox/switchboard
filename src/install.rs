@@ -1,6 +1,7 @@
 //! `sb install` and `sb uninstall`: edits each harness's own settings, after showing the change.
 use crate::adapter::{claude, codex};
 use crate::paths::{self, Paths};
+use crate::shim;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,12 +68,14 @@ impl Target {
         Ok(path.canonicalize().unwrap_or(path))
     }
 
-    fn entry(&self, exe: &str) -> Value {
-        // `timeout` is a safety net; the shim normally takes a few milliseconds.
+    fn entry(&self, hook: &str, exe: &str) -> Value {
+        // `timeout` is a safety net; the shim normally takes a few milliseconds. The hook of a request waits for my
+        // answer, while the terminal's own prompt stays usable. If the time runs out, only that prompt is left.
+        let secs = if hook == "PermissionRequest" { shim::ANSWER_TIMEOUT.as_secs() } else { 5 };
         match self.id {
             // Codex only takes a command line, and allows at most 3 seconds when a session ends.
             "codex" => json!({"type": "command", "command": format!("'{}' hook codex", exe.replace('\'', r"'\''")), "timeout": 3}),
-            id => json!({"type": "command", "command": exe, "args": ["hook", id], "timeout": 5}),
+            id => json!({"type": "command", "command": exe, "args": ["hook", id], "timeout": secs}),
         }
     }
 
@@ -93,6 +96,18 @@ impl Target {
         })
     }
 
+    /// The settings as they would be without our hooks: the copy, or if they were edited since, what is left of them.
+    fn before_install(&self, p: &Paths, current: &str) -> Result<Option<String>> {
+        let record: Option<Record> = read(&p.0.join(self.record))?.and_then(|s| serde_json::from_str(&s).ok());
+        match record {
+            Some(r) if r.installed == current => {
+                let copy = read(&p.0.join(self.copy))?;
+                if r.existed == copy.is_some() { Ok(copy) } else { Ok(Some(self.without_hooks(current)?)) }
+            }
+            _ => Ok(Some(self.without_hooks(current)?)),
+        }
+    }
+
     fn with_hooks(&self, original: Option<&str>, exe: &str) -> Result<String> {
         let file = self.file;
         let mut v: Value = match original {
@@ -104,7 +119,7 @@ impl Target {
         for h in self.hooks {
             let groups = hooks.entry(*h).or_insert_with(|| json!([]));
             let groups = groups.as_array_mut().with_context(|| format!("hooks.{h} is not a list"))?;
-            groups.push(json!({"hooks": [self.entry(exe)]}));
+            groups.push(json!({"hooks": [self.entry(h, exe)]}));
         }
         Ok(serde_json::to_string_pretty(&v)? + "\n")
     }
@@ -130,6 +145,11 @@ impl Target {
         }
         Ok(serde_json::to_string_pretty(&v)? + "\n")
     }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let read = |s| serde_json::from_str::<Value>(s).ok();
+    read(a).is_some() && read(a) == read(b)
 }
 
 fn show_diff(path: &Path, old: &str, new: &str) {
@@ -192,14 +212,15 @@ pub fn install(p: &Paths, yes: bool) -> Result<()> {
 
 fn install_one(t: &Target, p: &Paths, exe: &str, yes: bool) -> Result<()> {
     let path = t.settings()?;
-    let original = read(&path)?;
-    let current = original.as_deref().unwrap_or("");
-    if t.installed(current) {
-        println!("{}: already installed. Run `sb uninstall` first to reinstall.\n", t.name);
+    let now = read(&path)?;
+    let current = now.as_deref().unwrap_or("");
+    let original = if t.installed(current) { t.before_install(p, current)? } else { now.clone() };
+    let new = t.with_hooks(original.as_deref(), exe)?;
+    if same(current, &new) {
+        println!("{}: already installed.\n", t.name);
         return Ok(());
     }
-    let new = t.with_hooks(original.as_deref(), exe)?;
-    println!("Found {}.", t.name);
+    println!("{} {}.", if t.installed(current) { "The hooks have changed since you installed them for" } else { "Found" }, t.name);
     show_diff(&path, current, &new);
     if exe.contains("/target/") {
         println!("Note: this uses the build at {exe}. If you delete it, the hooks stop working. `cargo install --path .` gives a permanent copy.\n");
@@ -220,7 +241,7 @@ fn install_one(t: &Target, p: &Paths, exe: &str, yes: bool) -> Result<()> {
     if read(&copy)? != original {
         bail!("could not save a copy of your settings, so nothing was changed");
     }
-    if read(&path)? != original {
+    if read(&path)? != now {
         bail!("{} changed while waiting for your answer; nothing was changed", path.display());
     }
     write_settings(&path, &new)?;
@@ -307,7 +328,7 @@ mod tests {
 
     #[test]
     fn codex_gets_one_quoted_command_line() {
-        assert_eq!(TARGETS[1].entry("/it's here/sb")["command"], r"'/it'\''s here/sb' hook codex");
+        assert_eq!(TARGETS[1].entry("Stop", "/it's here/sb")["command"], r"'/it'\''s here/sb' hook codex");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 13] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+const MIGRATIONS: [&str; 14] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -148,6 +148,12 @@ CREATE TABLE blob_refs (event_id INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY K
 CREATE INDEX blob_refs_hash ON blob_refs(hash);
 ";
 
+/// The multiplexer pane a session last reported from, and when I last answered it from Switchboard.
+const V14: &str = "
+ALTER TABLE sessions ADD COLUMN pane TEXT;
+ALTER TABLE sessions ADD COLUMN reviewed INTEGER;
+";
+
 pub struct Store {
     pub db: Connection,
     pub host_id: String,
@@ -246,6 +252,19 @@ impl Store {
             Some(s) => self.events(&format!("session_id = ? AND {OPEN}"), &[&s]),
             None => self.events(OPEN, &[]),
         }
+    }
+
+    pub fn pane(&self, session: &str) -> Result<Option<String>> {
+        Ok(self.db.prepare_cached("SELECT pane FROM sessions WHERE session_id = ?")?.query_row([session], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Gives a pane to a session, and takes it from the one that had it.
+    pub fn set_pane(&self, session: &str, pane: &str) -> Result<()> {
+        if self.pane(session)?.as_deref() != Some(pane) {
+            self.exec("UPDATE sessions SET pane = NULL WHERE pane = ?", &[&pane])?;
+            self.set_session(session, "pane", pane)?;
+        }
+        Ok(())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {

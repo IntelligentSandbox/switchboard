@@ -1,5 +1,6 @@
 import { UNSORTED, agentMark, ago, api, auth, brief, colorOf, count, description, focusButton, folder, go, h, headline, icon, inFocus, inside, keepTip, kept, keysOf, kindOf, label, name, placeUrl, position, renameButton, renameIn, renamed, route, sessionTip, sessionUrl, setAgents, setNames, size, statusOf } from "./base.js";
 import * as canvas from "./canvas.js";
+import * as chaos from "./chaos.js";
 import { dragRows, setSpots } from "./drag.js";
 import * as pages from "./pages.js";
 import * as panel from "./panel.js";
@@ -31,7 +32,7 @@ async function load(open) {
   setSpots(nodes, projects);
 }
 
-const onMap = (r) => !r.parts.length || !!r.session || !!r.place;
+const onMap = (r) => !chaos.on() && (!r.parts.length || !!r.session || !!r.place);
 
 /** `refresh` is true after something the user did here, and "live" when something happened elsewhere. */
 async function draw(refresh) {
@@ -40,18 +41,26 @@ async function draw(refresh) {
     if (!refresh) await enter(r.session);
     await load(r.session);
     sidebar(r);
-    if (!r.session && !r.place) $("panel").hidden = true; // both before drawing, so the map knows its width
+    const wild = chaos.on();
+    // There, a session is shown in its tile. Only its other views open the panel.
+    const inTile = wild && r.session && !r.view && nodes.find((n) => n.session_id === r.session);
+    if (inTile && !refresh) chaos.goTo(inTile);
+    const side = inTile || (wild && r.place) ? { ...r, session: null, place: null } : r;
+    $("canvas").hidden = wild;
+    if (!side.session && !side.place) $("panel").hidden = true; // both before drawing, so the map knows its width
     queue(r);
     const only = inFront().length > 0 && box.focus_hides; // the map shows nothing else
     const some = only ? nodes.filter((n) => inFocus(box.focus, n) || n.session_id === r.session) : nodes;
-    canvas.draw(some, only ? areas.filter((p) => some.some((n) => inside(p, n))) : areas, { focus: box.focus, muted: box.muted, selected: r.session ? "session:" + r.session : r.place });
+    chaos.draw(inFront().length ? nodes.filter((n) => inFocus(box.focus, n)) : nodes, areas, box, r.parts[0] in pages.PAGES);
+    if (!wild) canvas.draw(some, only ? areas.filter((p) => some.some((n) => inside(p, n))) : areas, { focus: box.focus, muted: box.muted, selected: r.session ? "session:" + r.session : r.place });
     zoom(r);
     next(r);
     title();
     if (r.parts[0] in pages.PAGES) await pages.render(r.parts[0], box, refresh);
     else if (areas.length || r.session || r.place) $("page").hidden = true;
     else blank("No agents right now", "Start Claude Code or Codex in any folder and it appears here. If it does not, check that ", h("code", {}, "sb install"), " has been run.");
-    await panel.render(r, refresh);
+    await panel.render(side, refresh);
+    if (wild) return keepTip();
     const cut = only ? box.focus.join() : "";
     if (cut !== shownOnly) canvas.fit();
     shownOnly = cut;
@@ -210,6 +219,13 @@ async function setNotify(key, on) {
   set({ [key]: on });
 }
 
+/** Switches between the map and Chaos mode. */
+async function wilder() {
+  localStorage.setItem("mode", chaos.on() ? "" : "chaos");
+  await draw();
+  if (!chaos.on()) canvas.fit(false);
+}
+
 const slim = () => document.documentElement.classList.contains("slim"); // only icons, see theme.js
 const NARROW = matchMedia("(max-width: 900px)");
 NARROW.addEventListener("change", () => box && draw(true)); // icons say their name on hover
@@ -320,7 +336,7 @@ function sidebar(r) {
   const item = (href, ico, label, hint, badge) => h("a", { className: "side-item", href, title: slim() ? `${label}\n${hint}` : hint, "aria-label": label, "aria-current": href === here ? "page" : null }, icon(ico), h("span", {}, label), badge > 0 && h("b", { title: `${count(badge, "session")} waiting for you` }, badge));
   const left = Math.max(0, a.break_minutes - Math.floor((Date.now() - a.working_since) / 60_000));
   $("side").replaceChildren(...[
-    h("div", { className: "brand" }, h("span", { className: "logo" }, icon("agents")), h("span", {}, "Switchboard")),
+    h("div", { className: "brand" }, h("button", { className: "logo" + (chaos.on() ? " chaos" : ""), title: chaos.on() ? "Back to the map" : "Chaos mode: every terminal at once", "aria-label": "Chaos mode", "aria-pressed": String(chaos.on()), onclick: wilder }, icon("agents", "calm-mark"), icon(chaos.attractor, "chaos-mark")), h("span", {}, "Switchboard")),
     h("nav", {}, item("#/", "grid", "Agents", "The map of everything that is running", box.items.length), item("#/archive", "archive", "Archive", "Saved sessions and notes"), item("#/trash", "trash", "Trash", "What you deleted. It can be restored for 30 days"), item("#/stats", "chart", "Is it helping?", "How often you switch projects, and how fast you get back into one")),
     inFront().length > 0 && focusNote(),
     section(PROJECTS, "Projects", "Drag a session or group onto a project to move it there, or a session onto a group to add it", nodes.filter((n) => !inside(UNSORTED, n)),
@@ -349,7 +365,7 @@ function sidebar(r) {
 const about = (it) => (it.kind === "approval" ? it.event.detail.command || it.event.detail.path : it.kind === "failure" ? label(it) : "");
 
 /** The item that the keys act on: the open session's, or the first one that has not been skipped. Nothing if it is not on screen. */
-const picked = (r) => (r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && getComputedStyle($("queue")).display !== "none") ? box.items[skipped % (box.items.length || 1)] : undefined);
+const picked = (r) => (chaos.on() ? undefined : r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && getComputedStyle($("queue")).display !== "none") ? box.items[skipped % (box.items.length || 1)] : undefined);
 
 async function openQueue(on) {
   queueOpen = on;
@@ -405,7 +421,7 @@ function queue(r) {
 function next(r) {
   const items = box.items;
   const el = $("next");
-  const hide = r.parts.length || queueOpen || (!items.length && !nodes.length);
+  const hide = chaos.on() || r.parts.length || queueOpen || (!items.length && !nodes.length);
   el.hidden = !!hide;
   if (hide) return;
   if (!items.length) {
@@ -468,6 +484,11 @@ function toast(text, sticky) {
 }
 
 // A wider panel can cover the open session's card, so bring it back into view.
+chaos.setup({ redraw: () => draw(true), toast, active(session) {
+  if (route().view) return; // the panel shows something the user opened
+  history.replaceState(null, "", sessionUrl(session)); // for the sidebar, and for going back to the map
+  soon();
+} });
 panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, keep, move, gather, set, toast, nodes: () => nodes, focus: inFront, toggleFocus, redraw: () => draw(true) });
 canvas.setup({ move, place, remove, close });
 dragRows($("side"), { drop: (key, target, e) => move(key, target.to, target.free ? canvas.spotAt(e) : null), text: (key) => { const n = nodes.find((n) => keysOf(n).session === key); return n ? label(n, 40) : name(key); } });
@@ -514,6 +535,7 @@ async function listen() {
 
 addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || !box || document.querySelector("dialog[open], :popover-open")) return;
+  if (e.target.closest(".term")) return; // it belongs to the agent
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
   const r = route();
   const mine = picked(r);

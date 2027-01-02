@@ -2,7 +2,7 @@
 
 Tells you which of your coding agents needs you, and gets you back up to speed when you switch to it.
 
-It records what Claude Code and Codex report through their hooks and shows it in a local web page. This version is read-only: you still answer your agents in the terminal.
+It records what Claude Code and Codex report through their hooks and shows it in a local web page. There you can answer Claude Code's requests with a click, and type to any agent that runs in [tmux](https://github.com/tmux/tmux) or [herdr](https://herdr.dev).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.png">
@@ -17,16 +17,16 @@ You need macOS, [Claude Code](https://code.claude.com) or the [Codex CLI](https:
     make start      # runs the daemon in the background
     sb open         # opens the page in your browser
 
-Start a new session and it appears on the map. Sessions that were already open do not.
+Start a new session and it appears on the map. Sessions that were already open do not. To also get its terminal on the page, start it inside tmux or herdr. Switchboard never starts one itself.
 
 **Codex asks first:** the next time you start it, it says that hooks need review. Choose to trust them, or they do not run. If you install Codex later, run `sb install` again.
 
 | Command | What it does |
 |---|---|
-| `sb open` | Opens the page. For a browser that is not your default, `sb open --print` shows the address. Do not share it: it contains the token that protects your data |
+| `sb open` | Opens the page. For a browser that is not your default, `sb open --print` shows the address. Do not share it: it contains the token that protects your data, and lets whoever has it type to your agents |
 | `make status` | Says whether the daemon is running |
 | `make stop` | Stops the daemon |
-| `make install restart` | Updates after you pull a new version |
+| `make install restart` | Updates after you pull a new version. It shows any change to your agents' hooks and asks first |
 | `make uninstall` | Restores your agents' settings and removes `sb`. Your data stays in `~/.switchboard` |
 
 The daemon does not start by itself after a reboot yet, so run `make start` again.
@@ -47,11 +47,13 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 - **Map:** a frame per project, optional groups inside it, a card per session, and its subagents wired underneath. Colour, icon and label show who is working and who is stuck. A small logo shows which agent it is, or its name if there is no logo for it.
 - **Next up:** the one thing to deal with now, above the map. Critical approvals come first, then the current project (the last one you opened), then the rest by waiting time.
 - **Queue:** the box at the top left of the map counts everything waiting for you. Press it to see it all in a panel beside the map, in place of **Next up**.
-- **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count.
+- **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count. Answering or prompting the agent from here does.
+  - **Now:** buttons that answer what it asks, and below them the agent's own terminal. See [Answering](#answering).
   - **Pin, Default, Hide,** at the top: whether it stays on the canvas. *Default* shows it until it is closed or inactive for a day. *Pin* keeps it there, marked with a pin, and out of the Trash. *Hide* takes it off until something new happens in it. **Show all**, beside the zoom buttons, lists everything.
   - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you. The list marks where the context was compacted, and one button expands or collapses all of it.
   - **Changes:** the functions and types that changed, and for each, the line-by-line difference, the calls that changed it and what you had asked for. Click a call to see it in the timeline, and go back the same way. Show them as a list of files, or as the project's folders with a bar for the size of each change. Files the agent saved outside the project, such as plots, can be previewed or downloaded. Rust changes worth a second look are flagged: a public signature, new `unsafe` or `unwrap`, a removed test, a new dependency. Other languages show lines only.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
+- **Chaos mode:** click the Switchboard logo to replace the map with every terminal at once, in a tab per project. Click it again to go back.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
 - **Colors:** press the drop in a project's, group's or session's panel and pick a color to tint it on the map and in the sidebar. The drop shows the current color. Red, orange and yellow are not offered, because they mark what needs you.
 - **Sidebar:** the same projects, groups and sessions as a list. The arrows fold each level.
@@ -65,11 +67,32 @@ Hover over anything unfamiliar for an explanation.
 
 | A session: what it needs, and what changed | Its timeline, with subagents branching off |
 |---|---|
-| ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
+| ![The queue on the left. On the right, the panel of a session: a question with its options as buttons, and the agent's terminal below](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
 
 ![The Changes tab as the project's folders: a file is open at a function whose public signature changed, with its difference, and the calls and the prompt behind it](docs/images/changes.png)
 
-**Arranging:** a new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
+![Chaos mode: a tab per project, and a terminal per session. One of them has a question, with its options as buttons](docs/images/chaos.png)
+
+## Answering
+
+| Claude Code wants | You can |
+|---|---|
+| to do something | **Allow** it this one time, or **Deny** it and say why. Critical actions ask you twice |
+| answers to questions | pick options, or write your own |
+| a plan approved | read it, then approve it or say what to change |
+| an MCP server's form filled in | answer in the terminal |
+
+The prompt in the terminal keeps working too, and the first answer wins. If anything goes wrong, such as the daemon stopping, that prompt simply stays open. Nothing is ever allowed by default. Codex requests can only be answered in the terminal, because Codex hides its own prompt while it waits for a hook.
+
+**Typing pauses while a request is open,** so that a key meant for your prompt does not approve something. Use the buttons, or press **Answer here** to type in the terminal until that request is answered. Keys are also held for up to 150 ms when a tool call starts, in case it asks. Two gaps remain: Claude Code does not report when a sandboxed command asks for network access, so typing is not paused for that question. And if another `PreToolUse` hook of yours is slow, a key pressed just before the request can still answer it.
+
+**Terminal size:** in tmux, the window takes the size of its place on the page, unless it is open somewhere else or has several panes. Then the text is scaled down instead. In herdr, the pane always takes the size on the page.
+
+**Chaos mode keys:** press `Ctrl+B`, then `1`-`9`, `n` or `p` to change tab, the arrows or `o` to change pane, and `z` to enlarge one. Every other key goes to the terminal that has focus. Press `Ctrl+B` twice to send it to the agent.
+
+## Arranging
+
+A new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
 
 Press `+` beside **Projects** in the sidebar to make an empty project, which stays until you delete it. To group sessions, press **New group** in a project's panel (or `+` beside it in the sidebar) and tick the sessions. Or drag. In the sidebar you can drag at any time; on the map, press **Edit** first or hold `Option` (`Alt`).
 
@@ -96,7 +119,7 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 
 - **If the daemon is stopped,** your agents carry on as normal, but what happens meanwhile is not recorded.
 - **Risk flags are advice.** They see the command, not what a script does when it runs. Changing one on the Rules page applies at once, to running sessions and to requests waiting for you; what already happened keeps its level. For conditions the page does not offer, copy `rules/default.toml` to `~/.switchboard/rules.toml` and restart the daemon. Your changes from the page go on top of either file.
-- **Terminal answers are inferred.** No hook reports them, so an approved command shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
+- **Answers in the terminal are inferred.** No hook reports them, so a command you approved there shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
 - **Changes by shell commands** are found with `git`, so they need a git repository, and ignored files are left out. If you edit a file while a command runs, your edit counts as the command's. `SPEC.md` lists what is missed.
 - **Changed files are kept for 30 days,** before and after each call, up to 5 MB each. Files that can hold credentials, such as `.env`, are listed without their contents.
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Removing an entry does not delete the session. Taking a session out with the button in its panel can be undone for 30 days, but **Remove from Archive** on the Archive page is final.
@@ -110,5 +133,7 @@ Debug builds read the UI from `src/ui/` on each request, so you can edit it and 
 
     make test       # linter and all tests
     cargo test --release --test e2e overhead -- --ignored --nocapture    # hook overhead, limit 20 ms at p95
+
+`src/terminal/` holds one module per multiplexer. The terminal on the page is [xterm.js](https://xtermjs.org) (MIT license), kept in `src/ui/vendor/` and drawn with WebGL.
 
 `src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` and `docs/codex.md` list what the hooks of Claude Code and Codex do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.

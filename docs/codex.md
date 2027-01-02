@@ -26,6 +26,7 @@ The transcript (`rollout-*.jsonl`) has no documented format. An item's `id` is t
 ## Differences that matter
 
 - **`PermissionRequest` has no call id,** and its input has extra fields (`description`, `sandbox_permissions`). It is matched to its call by tool and input without those.
+- **Its own prompt is hidden while a `PermissionRequest` hook waits** ("Running hook"). `allow` and `deny` with a message do work, and it accepts a timeout of a day. But waiting would take the terminal prompt away, so Switchboard returns at once and Codex is answered in the terminal. Checked with `tools/hook-probe/codex_m4.py`.
 - **Saying no in the terminal** sends `Interrupt`, with no reason.
 - **One `apply_patch` can change several files,** and can delete or move them.
 - **There are two question tools.** `request_user_input` waits, and exists only in Plan mode. `request_user_input_async` does not wait: the turn ends with the question open, and my next prompt is the answer.
