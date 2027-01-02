@@ -90,7 +90,7 @@ function tile(id, key, ico, label, lines, preset, tone) {
   const isOpen = open.has(id + key) && n > 0;
   return { has: n > 0, list: isOpen && h("ul", { className: "lines" }, lines.shown.map((l) => h("li", {}, h("a", { href: l.url || sessionUrl(id, "timeline", { focus: l.events.at(-1) }), title: [l.text, ...(l.parts || []).map(partName)].join("\n") }, l.text), l.parts?.length > 0 && h("span", { className: "dim" }, " · ", l.parts.map(partName).join(", ")), l.events.length > 1 && h("span", { className: "dim" }, ` ×${l.events.length}`))),
       lines.more > 0 && h("li", {}, h("a", { href: preset ? sessionUrl(id, "timeline", preset) : sessionUrl(id, "changes") }, preset ? `${lines.more} earlier` : `${lines.more} more`))),
-    el: h("button", { className: "stat" + (n && tone ? " " + tone : ""), disabled: !n, "aria-expanded": String(isOpen), onclick: () => { for (const k of ["files", "fails", "yours"]) if (k !== key) open.delete(id + k); isOpen ? open.delete(id + key) : open.add(id + key); context.refresh(); } },
+    el: h("button", { className: "stat" + (n && tone ? " " + tone : ""), disabled: !n, "aria-expanded": String(isOpen), onclick: () => { for (const k of ["files", "fails", "compacted"]) if (k !== key) open.delete(id + k); isOpen ? open.delete(id + key) : open.add(id + key); context.refresh(); } },
       icon(ico), h("strong", {}, n), h("span", {}, label)) };
 }
 
@@ -100,7 +100,7 @@ function tile(id, key, ico, label, lines, preset, tone) {
 function changes(id, c, tiles) {
   const seen = c.last_reviewed;
   const flagged = c.changed.files.flatMap((f) => f.flags);
-  if (!c.actions && !tiles.some((t) => t.has)) {
+  if (!c.actions && !c.acted && !tiles.some((t) => t.has)) {
     return h("section", { className: "since none" }, h("span", { className: "tile small done" }, icon("check")),
       h("div", {}, h("strong", {}, seen ? "Nothing new since you last reviewed" : "Nothing has happened yet"), seen && h("div", { className: "dim small" }, `You marked this reviewed ${since(seen)}`)));
   }
@@ -118,11 +118,11 @@ async function now(id, query, c) {
   const files = compared ? tile(id, "files", "pencil", lines.shown.length + lines.more === 1 ? "file changed" : "files changed", lines, null)
     : tile(id, "files", "pencil", c.files.shown.length + c.files.more === 1 ? "file edited" : "files edited", c.files, { preset: "changes" });
   const fails = tile(id, "fails", "alert", c.failures.shown.length + c.failures.more === 1 ? "failure" : "failures", c.failures, {}, "bad");
-  const yours = tile(id, "yours", "user", "from you", c.yours, { preset: "mine" });
+  const compacted = tile(id, "compacted", "layers", c.compactions.shown.length + c.compactions.more === 1 ? "compaction" : "compactions", c.compactions, {});
   const st = statusOf(c.status);
   return [
     c.needs.length ? need(c.needs[0], c.needs.length - 1, id, c) : h("section", { className: "need calm" }, h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, st.label), h("h2", {}, "Nothing needed from you")))),
-    changes(id, c, [files, fails, yours]),
+    changes(id, c, [files, fails, compacted]),
     !c.terminal && !c.trashed && h("section", { className: "last" }, c.last_message && c.needs[0]?.kind !== "finished" && [h("h3", {}, "What it said last"), said("last" + id, c.last_message, null)],
       h("p", { className: "dim small" }, icon("terminal"), c.status === "ended" ? "This session has ended, so there is no terminal." : "Start the agent in herdr or tmux to use its terminal here.")),
     h("label", { className: "sticky", title: "Only you see this. It is here when you come back to the session" }, icon("note"), h("input", { id: "note", value: c.note || "", maxLength: 500, placeholder: "Leave yourself a note for next time", "aria-label": "Note to self", onchange: (e) => api(`/sessions/${enc(id)}/note`, { text: e.target.value }) })),

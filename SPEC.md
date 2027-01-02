@@ -103,7 +103,7 @@ Every session opens on this card, not on the timeline. It must fit without scrol
 
 - **Goal:** my original prompt, in my words
 - **My note:** an optional one-liner I left when switching away
-- **Since you last reviewed:** functions changed, failures, my own actions
+- **Since you last reviewed:** functions changed, failures, compactions
 - **Needs from you:** the one question or decision, with its risk
 
 Depth is always one step away: card -> timeline -> single event -> raw payload. Everything comes from the event log and quotes the agent where relevant. There is no LLM summary.
