@@ -7,12 +7,12 @@ let context = {}; // what app.js offers, such as refresh and set
 export const setup = (c) => { context = c; };
 
 /** Typing or selecting text on the page must not be undone by a redraw. */
-const busy = () => (page.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) || (!getSelection().isCollapsed && page.contains(getSelection().anchorNode));
+const busy = (live) => (page.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) || (live && !getSelection().isCollapsed && page.contains(getSelection().anchorNode));
 
 export const PAGES = { archive, trash, rules, settings, stats };
 export async function render(which, box, refresh) {
   page.hidden = false;
-  if (refresh && !page.dataset.stale && busy()) return;
+  if (refresh && !page.dataset.stale && busy(refresh === "live")) return;
   await PAGES[which](box, refresh);
 }
 

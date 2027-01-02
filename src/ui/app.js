@@ -33,6 +33,7 @@ async function load(open) {
 
 const onMap = (r) => !r.parts.length || !!r.session || !!r.place;
 
+/** `refresh` is true after something the user did here, and "live" when something happened elsewhere. */
 async function draw(refresh) {
   const r = route();
   try {
@@ -68,7 +69,7 @@ const reveal = (r) => canvas.reveal(r.session ? "session:" + r.session : r.place
 let timer;
 let pressed = false; // redrawing between press and release would lose the click
 for (const [type, v] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) addEventListener(type, () => { pressed = v; }, true);
-const soon = () => { clearTimeout(timer); timer = setTimeout(() => (pressed ? soon() : draw(true)), 250); };
+const soon = () => { clearTimeout(timer); timer = setTimeout(() => (pressed ? soon() : draw("live")), 250); };
 const set = async (s) => { await api("/settings", s); draw(true); };
 /** What is in focus now. Muting puts the focus aside. */
 const inFront = () => (box.muted ? [] : box.focus);
@@ -492,7 +493,7 @@ async function listen() {
     try {
       const r = await fetch("/api/v1/stream", { headers: auth });
       if (r.status === 401) return;
-      if (lost) { toast(""); draw(true); }
+      if (lost) { toast(""); draw("live"); }
       [wait, lost] = [500, false];
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       for (let buf = ""; ; ) {

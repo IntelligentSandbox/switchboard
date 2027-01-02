@@ -283,6 +283,7 @@ async function state(id) {
 
 let shown = ""; // which session and tab is on screen
 let latest = 0;
+let due = false; // the user did something that is not drawn yet
 let wide = null; // the user's choice, or null to follow the view: the line needs the room
 /** Whether a session stays on the map. Exactly one of the three is on. */
 const keeping = (id, now) => h("div", { className: "seg small", role: "group", "aria-label": "On the canvas" }, [
@@ -392,6 +393,7 @@ function renderPlace(key, refresh) {
 
 export async function render({ session: id, place, view, query }, refresh) {
   const mine = ++latest;
+  if (refresh !== "live") due = true;
   if (place) return renderPlace(place, refresh);
   picking = null;
   if (!id) {
@@ -404,7 +406,8 @@ export async function render({ session: id, place, view, query }, refresh) {
   const body = await { "": now, timeline, state, changes: (...a) => diffs(context, ...a) }[view in { timeline: 1, state: 1, changes: 1 } ? view : ""](id, query, c);
   if (mine !== latest || route_changed(id)) return null;
   if (refresh && panel.contains(document.activeElement) && document.activeElement.matches("input")) return c; // do not disturb typing
-  if (refresh && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
+  if (!due && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
+  due = false;
   const st = statusOf(c.status, c.needs[0]?.level);
   const tab = (v, label, ico, hint) => h("a", { title: hint, href: sessionUrl(id, v), "aria-current": v === view ? "page" : null }, icon(ico), label);
   const goal = c.goal?.text || "";
