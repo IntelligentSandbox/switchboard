@@ -1,6 +1,6 @@
 # The database
 
-Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 11. The schema itself is in `src/store.rs`.
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 13. The schema itself is in `src/store.rs`.
 
 There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
 
@@ -8,6 +8,8 @@ There are two kinds of data: **what the agents did**, which is only ever added, 
 erDiagram
     raw ||--o{ events : "is the source of"
     sessions |o--o{ events : "arranges"
+    events ||--o{ blob_refs : "needs"
+    blobs ||--o{ blob_refs : "is needed by"
     projects |o--o{ session_groups : "contains"
     session_groups |o--o{ sessions : "contains"
     projects |o--o{ sessions : "contains"
@@ -28,6 +30,11 @@ Times are Unix milliseconds. Yes/no values are 1 or 0. A session's id is the one
 | `stated` | The reason the agent gave for one tool call | Copied from the agent's own transcript |
 | `rechecked` | The new risk of a waiting request, after you changed the rules | Kept apart because events never change |
 
+| `blobs` | One version of a file that an agent changed | Stored once per content, under its SHA-256. Known secret formats are removed first |
+| `blob_refs` | One event that needs a version | Deleted after 30 days. A version that nothing needs is deleted too |
+
+A `code_changed` or `artifact_saved` event lists the files that one call changed, each with the hash of its contents before and after. The list stays when the versions are gone.
+
 The main columns of `events`:
 
 | Column | Meaning |
@@ -39,13 +46,13 @@ The main columns of `events`:
 | `session_id`, `agent_id`, `turn_id`, `tool_call_id` | Where it belongs. `agent_id` is empty for the main agent |
 | `cwd`, `project` | The folder it ran in, and that folder's repository |
 | `raw_ref` | The `raw` row it came from |
-| `ref_id` | The earlier event it answers. A request that nothing refers to is still waiting |
+| `ref_id` | The earlier event it answers. A request that nothing refers to is still waiting. A Codex call can have both a `tool_end` and a `tool_error`: the error was found later, and is the one that counts |
 
 ## What you decided
 
 | Table | One row is | Worth knowing |
 |---|---|---|
-| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is hidden or in the Trash | Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `last_looked` is no longer used |
+| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is pinned, hidden or in the Trash | `hidden_at` is when it was hidden, and `shown_until` is how long it stays on the canvas: the largest possible number if it is pinned. Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
 | `projects` | A project: name, description, color, place on the canvas | `kept` marks one that stays while it is empty. `path` is no longer used |
 | `folders` | A folder, and the project that new sessions in it join | One project per folder. A folder without a row has none |
 | `session_groups` | A group inside a project | |

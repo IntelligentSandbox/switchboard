@@ -22,7 +22,7 @@ impl Arg {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Cmd {
     /// Program name without its directory. Empty for a bare redirect such as `> file`.
     pub program: String,

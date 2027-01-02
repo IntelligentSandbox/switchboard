@@ -1,7 +1,7 @@
 //! Everything the UI shows, computed from the event log on read.
-use crate::archive;
+use crate::{archive, changes};
 use crate::event::{Actor, Category, Event, Kind, Level};
-use crate::layout::{Key, Layout, Place};
+use crate::layout::{Key, Layout, PINNED, Place, Show};
 use crate::store::Store;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -90,14 +90,16 @@ pub struct Inbox {
     pub review_limit: usize,
     /// The projects, groups and sessions being focused on. Empty if there is no focus.
     pub focus: Vec<String>,
+    /// Everything is held back, whatever the focus is. Kept apart from it, so that the focus returns afterwards.
+    pub muted: bool,
 }
 
 pub fn inbox(store: &Store, now: i64) -> Result<Inbox> {
-    build_inbox(store, now, crate::layout::focus(store)?, false)
+    build_inbox(store, now, crate::layout::focus(store)?, crate::attention::muted(store)?, false)
 }
 
 /// Deleted sessions count only with `deleted`, except for critical approvals.
-fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Result<Inbox> {
+fn build_inbox(store: &Store, now: i64, focus: Vec<String>, muted: bool, deleted: bool) -> Result<Inbox> {
     let mut q = store.db.prepare_cached("SELECT session_id, MAX(ts) FROM events WHERE ts > ? GROUP BY session_id")?;
     let sessions: Vec<(String, i64)> = q.query_map([now - INBOX_DAYS * DAY], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut q = store.db.prepare_cached("SELECT event_id FROM cleared")?;
@@ -148,13 +150,13 @@ fn build_inbox(store: &Store, now: i64, focus: Vec<String>, deleted: bool) -> Re
     let to_review = items.iter().filter(|i| i.kind == "finished").count();
     let before = items.len();
     let keys: Vec<Key> = focus.iter().filter_map(|f| Key::parse(f)).collect();
-    if !keys.is_empty() {
-        items.retain(|i| is_critical(i) || keys.iter().any(|k| k.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place)));
+    if muted || !keys.is_empty() {
+        items.retain(|i| is_critical(i) || !muted && keys.iter().any(|k| k.holds(i.event["session_id"].as_str().unwrap_or_default(), i.place)));
     }
     let held = before - items.len();
     items.sort_by_key(|i| (!is_critical(i), current.is_none() || i.place.project != current, i.since));
     let review_limit = store.setting("review_limit")?.and_then(|s| s.parse().ok()).unwrap_or(3);
-    Ok(Inbox { items, held, working, to_review, review_limit, focus })
+    Ok(Inbox { items, held, working, to_review, review_limit, focus, muted })
 }
 
 pub fn ended(store: &Store, session: &str) -> Result<bool> {
@@ -177,7 +179,7 @@ pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
 }
 
 /// An event without its large fields. `keep_message` keeps the agent's closing message.
-fn light(e: &Event, keep_message: bool) -> Value {
+pub fn light(e: &Event, keep_message: bool) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or_default();
     if let Some(d) = v["detail"].as_object_mut() {
         for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
@@ -214,17 +216,17 @@ pub struct SessionRow {
     pub ended: bool,
 }
 
-/// The latest sessions, and any the user put on the map. Not those in the trash.
-pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
+/// The latest sessions, any the user put on the map, and `open` whatever its age. Not those in the trash.
+pub fn sessions(store: &Store, open: Option<&str>) -> Result<Vec<SessionRow>> {
     let mut q = store.db.prepare_cached(
         "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1),
          (SELECT COALESCE(shown_until, 0) FROM sessions s WHERE s.session_id = e.session_id) AS shown
          FROM events e WHERE session_id NOT IN (SELECT session_id FROM sessions WHERE trash_id IS NOT NULL)
-         GROUP BY session_id ORDER BY COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
+         GROUP BY session_id ORDER BY session_id IS ?1 DESC, COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
     )?;
     type Found = (String, String, i64, Option<String>, Option<i64>);
     let rows: Vec<Found> =
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        q.query_map([open], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
     let layout = Layout::load(store)?;
     rows.into_iter()
         .map(|(session_id, harness, last_seen, folder, shown)| {
@@ -255,6 +257,10 @@ pub struct Node {
     pub goal: String,
     /// approval | question | failure | finished | working | interrupted | quiet | ended
     pub status: &'static str,
+    /// The user keeps it on the map.
+    pub pinned: bool,
+    /// It is only on the map while the user looks at it.
+    pub visiting: bool,
     pub level: Option<Level>,
     /// When it got into this state.
     pub since: i64,
@@ -282,19 +288,25 @@ fn hidden(store: &Store, session: &str) -> Result<bool> {
     Ok(q.query_row([session], |r| r.get(0)).optional()?.unwrap_or(false))
 }
 
+fn shown(store: &Store, session: &str) -> Result<Show> {
+    let pinned = store.db.prepare_cached("SELECT 1 FROM sessions WHERE session_id = ? AND shown_until = ?")?.exists(params![session, PINNED])?;
+    Ok(if pinned { Show::Pin } else if hidden(store, session)? { Show::Hide } else { Show::Default })
+}
+
 /// Sessions worth drawing: those that need the user, were active in the last day or were put there, except the
-/// ones the user hid. `all` adds the rest.
-pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
+/// ones the user hid. `all` adds the rest, and `open` is the one the user is looking at, which is always drawn.
+pub fn overview(store: &Store, now: i64, all: bool, open: Option<&str>) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
-    for i in build_inbox(store, now, vec![], false)?.items {
+    for i in build_inbox(store, now, vec![], false, false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
     let mut out = vec![];
-    for s in sessions(store)? {
+    for s in sessions(store, open)? {
         let need = needs.remove(&s.session_id);
         let old = need.is_none() && s.shown_until <= now && (s.ended || now - s.last_seen > DAY);
-        if !all && (old || hidden(store, &s.session_id)?) {
+        let visiting = !all && (old || hidden(store, &s.session_id)?);
+        if visiting && open != Some(&s.session_id) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
@@ -303,7 +315,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, at: s.at, harness: s.harness, goal: s.goal });
+        out.push(Node { visiting, pinned: s.shown_until == PINNED, status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, at: s.at, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -313,7 +325,9 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
 /// Finished actions by category. One that is waiting or was denied has not happened.
 fn carried_out<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<&'static str, usize> {
     let mut counts = HashMap::new();
-    for e in events.filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError) && e.detail_str("outcome") != Some("denied")) {
+    let mut seen = HashSet::new();
+    // A call has two ends if it turned out later that it had failed.
+    for e in events.filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError) && !matches!(e.detail_str("outcome"), Some("denied" | "refused")) && seen.insert(e.ref_id.unwrap_or(-e.id))) {
         *counts.entry(e.category.as_str()).or_default() += 1;
     }
     counts
@@ -406,6 +420,8 @@ pub struct Card {
     pub goal: Option<Line>,
     pub latest_ask: Option<Line>,
     pub note: Option<String>,
+    /// Whether the user wants it on the map.
+    pub show: Show,
     pub last_reviewed: Option<i64>,
     pub files: Lines,
     pub failures: Lines,
@@ -436,18 +452,21 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
 
     let mut files: Vec<Line> = vec![];
     for e in new.iter().filter(|e| e.kind == Kind::ToolEnd && matches!(e.category, Category::Edit | Category::Memory)) {
-        let Some(path) = e.detail_str("path") else { continue };
-        let path = relative(path, e.cwd.as_deref());
-        // Moves a file edited again to the end, so the latest edits are the ones shown.
-        let mut l = files.iter().position(|l| l.text == path).map_or(Line { text: path, events: vec![] }, |i| files.remove(i));
-        l.events.push(e.id);
-        files.push(l);
+        for path in e.paths() {
+            let path = relative(path, e.cwd.as_deref());
+            // Moves a file edited again to the end, so the latest edits are the ones shown.
+            let mut l = files.iter().position(|l| l.text == path).map_or(Line { text: path, events: vec![] }, |i| files.remove(i));
+            l.events.push(e.id);
+            files.push(l);
+        }
     }
 
     let hash = |e: &Event| e.detail_str("input_hash").map(str::to_owned);
+    // Calls with an error. Any other end they have was recorded before the error was known.
+    let corrected: HashSet<Option<i64>> = events.iter().filter(|e| e.kind == Kind::ToolError).map(|e| e.ref_id).collect();
     let failed: Vec<&&Event> = new.iter().filter(|e| e.kind == Kind::ToolError && e.detail_str("outcome") == Some("failed")).collect();
     let (fixed, broken): (Vec<&&Event>, Vec<&&Event>) =
-        failed.into_iter().partition(|f| events.iter().any(|e| e.kind == Kind::ToolEnd && e.ts > f.ts && hash(e) == hash(f)));
+        failed.into_iter().partition(|f| events.iter().any(|e| e.kind == Kind::ToolEnd && e.ts > f.ts && hash(e) == hash(f) && !corrected.contains(&e.ref_id)));
     let mut failures: Vec<Line> = broken.iter().map(|e| line(e, &e.summary)).collect();
     failures.extend(new.iter().filter(|e| e.kind == Kind::TurnEnd && e.detail_str("outcome") == Some("failed")).map(|e| line(e, &e.summary)));
 
@@ -459,7 +478,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         .collect();
 
     // A card shows its needs whatever the focus is.
-    let needs: Vec<InboxItem> = build_inbox(store, now, vec![], true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
+    let needs: Vec<InboxItem> = build_inbox(store, now, vec![], false, true)?.items.into_iter().filter(|i| i.event["session_id"] == session).collect();
     let status = match needs.first() {
         Some(n) => n.kind,
         None => phase(store, session, last.ts, now)?,
@@ -478,6 +497,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         goal: prompts.first().map(|e| text(e)),
         latest_ask: prompts.last().filter(|_| prompts.len() > 1).map(|e| text(e)),
         note,
+        show: shown(store, session)?,
         last_reviewed,
         files: Lines::latest(files),
         failures: Lines::latest(failures),
@@ -538,19 +558,21 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn keeps(&self, e: &Event) -> bool {
+    /// `changed` is what a call changed, which a command's own text may not show.
+    fn keeps(&self, e: &Event, changed: Option<&Vec<&Event>>) -> bool {
         let q = self.q.as_ref().filter(|q| !q.is_empty()).map(|q| q.to_lowercase());
         let has = |s: Option<&str>| s.is_some_and(|s| q.as_ref().is_some_and(|q| s.to_lowercase().contains(q)));
         self.category.is_none_or(|c| e.category == c)
             && self.actor.is_none_or(|a| e.actor == a)
             && self.risk.is_none_or(|r| e.risk.level >= r)
             && self.agent.as_ref().is_none_or(|a| e.agent_id.as_deref().unwrap_or("main") == a)
-            && (q.is_none() || has(Some(&e.summary)) || has(e.detail_str("path")) || has(e.detail_str("command")) || has(e.detail_str("text")))
+            && (q.is_none() || has(Some(&e.summary)) || e.paths().into_iter().any(|p| has(Some(p))) || has(e.detail_str("command")) || has(e.detail_str("text"))
+                || changed.is_some_and(|c| c.iter().any(|c| q.as_ref().is_some_and(|q| changes::mentions(c, q)))))
             && self.since.is_none_or(|t| e.ts >= t)
             && self.until.is_none_or(|t| e.ts <= t)
             && match self.preset.as_deref() {
                 Some("mine") => e.actor == Actor::User,
-                Some("changes") => matches!(e.category, Category::Edit | Category::Memory) && e.kind != Kind::InstructionsLoaded,
+                Some("changes") => changed.is_some() || matches!(e.category, Category::Edit | Category::Memory) && e.kind != Kind::InstructionsLoaded,
                 Some("risky") => e.risk.level >= Level::High,
                 _ => true,
             }
@@ -561,7 +583,7 @@ impl Filter {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Entry {
     /// A tool call: its start merged with its end.
-    Action { event: Value, end: Option<Value>, intent: Option<Intent> },
+    Action { event: Value, end: Option<Value>, intent: Option<Intent>, changed: Vec<Value> },
     /// A run of quiet reads by one agent.
     Reads { label: String, rows: Vec<Entry> },
     Event { event: Value },
@@ -586,11 +608,17 @@ pub fn timeline(store: &Store, session: &str, f: &Filter) -> Result<Timeline> {
     let said = Said::load(store, session)?;
     let ends: HashMap<i64, &Event> =
         events.iter().filter(|e| matches!(e.kind, Kind::ToolEnd | Kind::ToolError)).filter_map(|e| Some((e.ref_id?, e))).collect();
+    let is_change = |e: &&Event| matches!(e.kind, Kind::CodeChanged | Kind::ArtifactSaved);
+    let mut changed: HashMap<&str, Vec<&Event>> = HashMap::new();
+    for e in events.iter().filter(is_change) {
+        changed.entry(e.tool_call_id.as_deref().unwrap_or_default()).or_default().push(e);
+    }
+    let of = |e: &Event| e.tool_call_id.as_deref().filter(|_| e.kind == Kind::ToolStart).and_then(|c| changed.get(c));
     let mut turns: Vec<Turn> = vec![];
-    for e in events.iter().filter(|e| f.keeps(e)) {
+    for e in events.iter().filter(|e| !is_change(e) && f.keeps(e, of(e))) {
         let row = match e.kind {
             Kind::ToolEnd | Kind::ToolError if e.ref_id.is_some() => continue, // merged into its start
-            Kind::ToolStart => Entry::Action { event: light(e, false), end: ends.get(&e.id).map(|e| light(e, false)), intent: said.before(e) },
+            Kind::ToolStart => Entry::Action { event: light(e, false), end: ends.get(&e.id).map(|e| light(e, false)), intent: said.before(e), changed: of(e).into_iter().flatten().map(|e| changes::outline(e)).collect() },
             _ => Entry::Event { event: light(e, false) },
         };
         // System events such as a late SessionEnd stay in the turn they happened in.
@@ -673,7 +701,9 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
         Some(c) => json!({"kind": "summary", "event_id": c.id, "ts": c.ts, "trigger": c.detail["trigger"], "text": summary(c)}),
         None => json!({"kind": "first_prompt", "event_id": prompts.first().map(|p| p.id), "text": prompts.first().and_then(|p| p.detail_str("text"))}),
     };
-    let changed = compactions.len().checked_sub(2).map(|i| {
+    // Not every harness shares the summary, and then there is nothing to compare.
+    let known = compactions.iter().rev().take(2).filter(|c| !summary(c).is_empty()).count();
+    let changed = compactions.len().checked_sub(2).filter(|_| known == 2).map(|i| {
         let (a, b) = (summary(compactions[i]), summary(compactions[i + 1]));
         similar::TextDiff::from_lines(&a, &b)
             .iter_all_changes()
@@ -681,7 +711,7 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
             .map(|c| json!({"sign": c.tag().to_string(), "text": c.value().trim_end()}))
             .collect::<Vec<_>>()
     });
-    let dropped: Vec<Value> = compactions.last().map_or(vec![], |c| {
+    let dropped: Vec<Value> = compactions.last().filter(|c| !summary(c).is_empty()).map_or(vec![], |c| {
         let s = summary(c);
         prompts
             .iter()
@@ -701,12 +731,13 @@ pub fn state(store: &Store, session: &str) -> Result<Option<Value>> {
     }
 
     let after: Vec<&Event> = events.iter().filter(|e| e.ts > since).collect();
-    let mut edited: Vec<String> = after.iter().filter(|e| e.kind == Kind::ToolEnd && e.category == Category::Edit).filter_map(|e| e.detail_str("path").map(str::to_owned)).collect();
+    let mut edited: Vec<String> = after.iter().filter(|e| e.kind == Kind::ToolEnd && e.category == Category::Edit).flat_map(|e| e.paths()).map(str::to_owned).collect();
     edited.sort();
     edited.dedup();
     let counts = carried_out(after.iter().copied());
-    let used: Option<i64> = store.db.query_row("SELECT context_used FROM sessions WHERE session_id = ?", [session], |r| r.get(0)).optional()?.flatten();
-    let window = events.iter().rev().find_map(|e| e.detail["context_window"].as_i64());
+    let (used, window): (Option<i64>, Option<i64>) =
+        store.db.query_row("SELECT context_used, context_window FROM sessions WHERE session_id = ?", [session], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+    let window = window.or_else(|| events.iter().rev().find_map(|e| e.detail["context_window"].as_i64()));
 
     Ok(Some(json!({
         "project": events.last().and_then(|e| e.project.as_deref()),
@@ -730,11 +761,15 @@ fn plan(events: &[Event]) -> Option<Value> {
     let mut tasks: Vec<Value> = vec![];
     let mut out = None;
     for e in events.iter().filter(|e| e.kind == Kind::ToolEnd) {
-        match e.detail_str("tool") {
-            Some("TodoWrite") => out = Some(json!({"event_id": e.id, "items": e.detail["plan"]})),
-            Some("ExitPlanMode") => out = Some(json!({"event_id": e.id, "text": e.detail["plan_text"]})),
-            Some("TaskCreate") => tasks.push(json!({"id": e.detail["task_id"], "content": e.detail["task"]["subject"], "status": "pending"})),
-            Some("TaskUpdate") => {
+        // By what the event holds and not by the tool's name, which differs between harnesses.
+        let d = &e.detail;
+        match () {
+            _ if d["plan"].is_array() => out = Some(json!({"event_id": e.id, "items": d["plan"]})),
+            _ if d["plan_text"].is_string() => out = Some(json!({"event_id": e.id, "text": d["plan_text"]})),
+            _ if d["task"]["subject"].is_string() && d["task"]["taskId"].is_null() => {
+                tasks.push(json!({"id": d["task_id"], "content": d["task"]["subject"], "status": "pending"}));
+            }
+            _ if d["task"]["taskId"].is_string() => {
                 for t in tasks.iter_mut().filter(|t| t["id"] == e.detail["task"]["taskId"]) {
                     for (from, to) in [("status", "status"), ("subject", "content")] {
                         if e.detail["task"][from].is_string() {
@@ -814,7 +849,7 @@ pub mod tests {
     use crate::ingest::tests::{replay, replay_into};
 
     fn session(store: &Store) -> String {
-        sessions(store).unwrap()[0].session_id.clone()
+        sessions(store, None).unwrap()[0].session_id.clone()
     }
 
     #[test]
@@ -875,6 +910,13 @@ pub mod tests {
         crate::layout::shift(&s, &Key::Session("old-other".into()), "session:new-other").unwrap();
         s.set("focus", "group:1").unwrap();
         assert_eq!(order(&s), ["critical", "old-other", "new-other"]);
+
+        s.set("muted", "1").unwrap();
+        assert_eq!(order(&s), ["critical"], "muting holds the focus too");
+        assert_eq!(inbox(&s, 5000).unwrap().held, 3);
+        assert_eq!(overview(&s, 5000, false, None).unwrap().len(), 4, "the map still shows them");
+        s.set("muted", "0").unwrap();
+        assert_eq!(order(&s), ["critical", "old-other", "new-other"], "the focus is back");
     }
 
     #[test]
@@ -926,7 +968,7 @@ pub mod tests {
 
     #[test]
     fn reads_collapse_but_risky_reads_do_not() {
-        let action = |cat: &str, level: &str| Entry::Action { event: json!({"category": cat, "risk": {"level": level}, "detail": {"tool": "Read"}}), end: None, intent: None };
+        let action = |cat: &str, level: &str| Entry::Action { event: json!({"category": cat, "risk": {"level": level}, "detail": {"tool": "Read"}}), end: None, intent: None, changed: vec![] };
         let out = collapse(vec![action("read", "quiet"), action("read", "quiet"), action("read", "critical"), action("edit", "normal"), action("read", "quiet")]);
         assert_eq!(out.len(), 4);
         assert!(matches!(&out[0], Entry::Reads { label, .. } if label == "read 2 files"));
@@ -964,17 +1006,17 @@ pub mod tests {
         let mut s = Store::memory();
         waiting(&mut s, "first", "/a", "make", 1000);
         waiting(&mut s, "second", "/b", "rm -rf /", 2000);
-        let nodes = overview(&s, 5000, false).unwrap();
+        let nodes = overview(&s, 5000, false, None).unwrap();
         assert_eq!(nodes.iter().map(|n| (n.session_id.as_str(), n.status, n.level)).collect::<Vec<_>>(),
                    [("first", "approval", Some(Level::Normal)), ("second", "approval", Some(Level::Critical))], "ordered by start, not by urgency");
         assert_eq!(card(&s, "first", 5000).unwrap().unwrap().actions, 0, "a command waiting for approval has not run");
 
         let (s, ..) = replay("subagents_foreground");
-        let n = overview(&s, 1_100_000, false).unwrap();
+        let n = overview(&s, 1_100_000, false, None).unwrap();
         let mut labels: Vec<_> = n[0].agents.iter().map(|a| (a.label.as_str(), a.status)).collect();
         labels.sort();
         assert_eq!(labels, [("Create one.txt", "done"), ("Create two.txt", "done")]);
-        assert!(overview(&s, 1_100_000 + 2 * DAY, false).unwrap().iter().all(|n| n.status == "finished"), "old sessions stay only if they need you");
+        assert!(overview(&s, 1_100_000 + 2 * DAY, false, None).unwrap().iter().all(|n| n.status == "finished"), "old sessions stay only if they need you");
     }
 
     #[test]
@@ -983,8 +1025,8 @@ pub mod tests {
         for (i, n) in ["approval_two_subagents", "question_asked", "subagents_foreground"].iter().enumerate() {
             replay_into(&mut store, n, 1_000_000 + i as i64 * 700);
         }
-        assert_eq!(sessions(&store).unwrap().len(), 3);
-        for s in sessions(&store).unwrap() {
+        assert_eq!(sessions(&store, None).unwrap().len(), 3);
+        for s in sessions(&store, None).unwrap() {
             assert!(store.session(&s.session_id).unwrap().iter().all(|e| e.session_id == s.session_id));
             assert!(card(&store, &s.session_id, 1_100_000).unwrap().unwrap().goal.is_some());
         }

@@ -1,5 +1,6 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
-import { DID, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
+import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, foldAll, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
+import { changedBy, changes as diffs, flagChips, partName, partUrl } from "./changes.js";
 import { drawLine } from "./line.js";
 import { formatting, words } from "./markdown.js";
 
@@ -73,8 +74,8 @@ function did(counts) {
 function tile(id, key, ico, label, lines, preset, tone) {
   const n = lines.shown.length + lines.more;
   const isOpen = open.has(id + key) && n > 0;
-  return { has: n > 0, list: isOpen && h("ul", { className: "lines" }, lines.shown.map((l) => h("li", {}, h("a", { href: sessionUrl(id, "timeline", { focus: l.events.at(-1) }), title: l.text }, l.text), l.events.length > 1 && h("span", { className: "dim" }, ` ×${l.events.length}`))),
-      lines.more > 0 && h("li", {}, h("a", { href: sessionUrl(id, "timeline", preset) }, `${lines.more} earlier`))),
+  return { has: n > 0, list: isOpen && h("ul", { className: "lines" }, lines.shown.map((l) => h("li", {}, h("a", { href: l.url || sessionUrl(id, "timeline", { focus: l.events.at(-1) }), title: [l.text, ...(l.parts || []).map(partName)].join("\n") }, l.text), l.parts?.length > 0 && h("span", { className: "dim" }, " · ", l.parts.map(partName).join(", ")), l.events.length > 1 && h("span", { className: "dim" }, ` ×${l.events.length}`))),
+      lines.more > 0 && h("li", {}, h("a", { href: preset ? sessionUrl(id, "timeline", preset) : sessionUrl(id, "changes") }, preset ? `${lines.more} earlier` : `${lines.more} more`))),
     el: h("button", { className: "stat" + (n && tone ? " " + tone : ""), disabled: !n, "aria-expanded": String(isOpen), onclick: () => { for (const k of ["files", "fails", "yours"]) if (k !== key) open.delete(id + k); isOpen ? open.delete(id + key) : open.add(id + key); context.refresh(); } },
       icon(ico), h("strong", {}, n), h("span", {}, label)) };
 }
@@ -82,26 +83,32 @@ function tile(id, key, ico, label, lines, preset, tone) {
 // ---------- the card ----------
 
 /** What happened since the user last marked the session reviewed, or one clear statement that nothing did. */
-function changes(c, tiles) {
+function changes(id, c, tiles) {
   const seen = c.last_reviewed;
+  const flagged = c.changed.files.flatMap((f) => f.flags);
   if (!c.actions && !tiles.some((t) => t.has)) {
     return h("section", { className: "since none" }, h("span", { className: "tile small done" }, icon("check")),
       h("div", {}, h("strong", {}, seen ? "Nothing new since you last reviewed" : "Nothing has happened yet"), seen && h("div", { className: "dim small" }, `You marked this reviewed ${since(seen)}`)));
   }
   return h("section", { className: "since" },
     h("div", { className: "since-head" }, icon("eye"), h("strong", {}, seen ? "Since you last reviewed" : "So far"), h("span", { className: "when", title: seen ? "When you last pressed Mark reviewed" : "This starts over each time you press Mark reviewed" }, seen ? since(seen) : "not reviewed yet")),
-    h("div", { className: "stats" }, tiles.map((t) => t.el)), tiles.find((t) => t.list)?.list, did(c.counts),
+    h("div", { className: "stats" }, tiles.map((t) => t.el)), tiles.find((t) => t.list)?.list, flagged.length > 0 && h("a", { className: "flagged", href: sessionUrl(id, "changes"), title: "See what changed there" }, flagChips(flagged, true)), c.changed.saved > 0 && h("p", { className: "small" }, h("a", { href: sessionUrl(id, "changes"), title: "Notes, pictures and other files it wrote outside the project" }, count(c.changed.saved, "saved file"))), did(c.counts),
     c.fixed > 0 && h("p", { className: "dim small" }, `${count(c.fixed, "failure")} later passed and ${c.fixed === 1 ? "is" : "are"} not counted.`));
 }
 
 async function now(id, query, c) {
-  const files = tile(id, "files", "pencil", c.files.shown.length + c.files.more === 1 ? "file edited" : "files edited", c.files, { preset: "changes" });
+  // Compared versions say more than the names of edited files, but there are none for what happened before an update.
+  const net = c.changed.files;
+  const lines = { shown: net.slice(0, 5).map((f) => ({ url: partUrl(id, f), text: f.name, events: [], parts: f.parts })), more: Math.max(0, net.length - 5) + c.changed.more };
+  const compared = net.length > 0 || c.changed.saved > 0;
+  const files = compared ? tile(id, "files", "pencil", lines.shown.length + lines.more === 1 ? "file changed" : "files changed", lines, null)
+    : tile(id, "files", "pencil", c.files.shown.length + c.files.more === 1 ? "file edited" : "files edited", c.files, { preset: "changes" });
   const fails = tile(id, "fails", "alert", c.failures.shown.length + c.failures.more === 1 ? "failure" : "failures", c.failures, {}, "bad");
   const yours = tile(id, "yours", "user", "from you", c.yours, { preset: "mine" });
   const st = statusOf(c.status);
   return [
     c.needs.length ? need(c.needs[0], c.needs.length - 1, id) : h("section", { className: "need calm" }, h("div", { className: "need-head" }, h("span", { className: "tile " + st.tone }, icon(st.icon)), h("div", {}, h("div", { className: "small dim" }, st.label), h("h2", {}, "Nothing needed from you")))),
-    changes(c, [files, fails, yours]),
+    changes(id, c, [files, fails, yours]),
     h("label", { className: "sticky", title: "Only you see this. It is here when you come back to the session" }, icon("note"), h("input", { id: "note", value: c.note || "", maxLength: 500, placeholder: "Leave yourself a note for next time", "aria-label": "Note to self", onchange: (e) => api(`/sessions/${enc(id)}/note`, { text: e.target.value }) })),
     c.incomplete && h("p", { className: "dim small" }, "Switchboard was not running when this session started, so the beginning is missing."),
   ];
@@ -111,17 +118,18 @@ async function now(id, query, c) {
 
 const CATEGORIES = ["user", "read", "edit", "execute", "network", "vcs", "delegate", "memory", "other"];
 
-function details(id, v) {
+function details(id, v, changed = []) {
   const { event: e, intent, related, raw } = v;
   const d = e.detail;
-  const end = related.find((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
+  const end = related.findLast((r) => r.ref_id === e.id && r.kind.startsWith("tool_"));
   const out = end?.detail || d;
   const show = (title, text, cls = "") => text && [h("h4", {}, title), h("pre", { className: cls }, text)];
   const message = (title, text) => text && (formatting() ? [h("h4", {}, title), h("div", { className: "words" }, words(text))] : show(title, text));
   return h("div", { className: "detail" },
     e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
-    show("Command", d.command), !d.command && show("File", d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
-    d.old != null && [show("Before", d.old, "del"), show("After", d.new, "add")],
+    show("Command", d.command), !d.command && show(d.paths ? "Files" : "File", d.paths?.join("\n") || d.path), message(e.kind === "context_compacted" ? "Summary" : "Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
+    changedBy(id, changed),
+    d.old != null && !changed.length && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
     d.inferred && h("p", { className: "dim small" }, "You answered in the terminal. Switchboard worked this out from what happened next."),
     h("p", { className: "small dim" }, new Date(e.ts).toLocaleString(), end?.detail.duration_ms != null && ` · took ${duration(end.detail.duration_ms)}`, e.cwd && [" · in ", h("code", {}, e.cwd)]),
@@ -130,7 +138,6 @@ function details(id, v) {
 
 function step(id, r, focus) {
   if (r.type === "reads") {
-    if (focus && r.rows.some((x) => x.event.id === focus)) open.add("g" + r.rows[0].event.id);
     return h("li", { className: "step group" }, h("span", { className: "mark" }, icon("eye")), fold("g" + r.rows[0].event.id, h("span", {}, r.label[0].toUpperCase() + r.label.slice(1)), () => h("ol", { className: "steps" }, r.rows.map((x) => step(id, x, focus)))));
   }
   const e = r.event;
@@ -142,15 +149,22 @@ function step(id, r, focus) {
   const isOpen = open.has(key);
   const toggle = () => { isOpen ? (open.delete(key), open.add("-" + key)) : (open.add(key), open.delete("-" + key)); context.refresh(); };
   // It has not happened if there is no result yet, or if it was denied.
-  const verb = e.kind === "tool_start" && (!r.end || outcome === "denied") ? { Ran: "Run", Edited: "Edit", Wrote: "Write" }[k.verb] || k.verb : k.verb;
+  const verb = e.kind === "tool_start" && (!r.end || outcome === "denied" || outcome === "refused") ? { Ran: "Run", Edited: "Edit", Wrote: "Write", Deleted: "Delete" }[k.verb] || k.verb : k.verb;
+  const code = (r.changed || []).filter((c) => c.kind === "code_changed");
+  const flags = code.flatMap((c) => c.files.flatMap((f) => f.flags));
+  const touched = code.reduce((n, c) => n + c.files.length + (c.more || 0), 0);
+  const compacted = e.kind === "context_compacted";
   const risky = (e.kind === "tool_start" || e.kind === "approval_requested") && (e.risk.level === "high" || e.risk.level === "critical");
-  return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}`, "data-ts": e.ts },
+  return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}${compacted ? " compacted" : ""}`, "data-ts": e.ts },
     h("span", { className: "mark" }, icon(k.icon)),
-    h("button", { className: "line", "aria-expanded": String(isOpen), onclick: toggle }, h("span", { className: "verb" }, e.agent_id && !e.kind.startsWith("subagent") && h("span", { className: "dim" }, "Subagent · "), verb), " ", k.text && h(k.code ? "code" : "span", { className: "obj" }, k.text)),
-    h("span", { className: "tail" }, risky && h("span", { className: "chip " + (e.risk.level === "critical" ? "critical" : "bad") }, icon("shield"), e.risk.level === "critical" ? "Critical" : "High"), outcome && h("span", { className: "chip bad" }, icon("x"), outcome), h("time", {}, clock(e.ts))),
-    isOpen && (raws.has(e.id) ? details(id, raws.get(e.id)) : h("p", { className: "dim small" }, "Loading…")));
+    h("button", { className: "line", title: compacted && COMPACTED, "aria-expanded": String(isOpen), onclick: toggle }, h("span", { className: "verb" }, e.agent_id && !e.kind.startsWith("subagent") && h("span", { className: "dim" }, "Subagent · "), verb), " ", k.text && h(k.code ? "code" : "span", { className: "obj" }, k.text)),
+    h("span", { className: "tail" }, flags.length > 0 && (flags.length === 1 ? flagChips(flags) : h("span", { className: "chip ask", title: "Open it to see what deserves a second look" }, icon("alert"), count(flags.length, "flag"))), touched > 0 && e.detail.command != null && h("span", { className: "dim small", title: "Files this command changed" }, count(touched, "file")), risky && h("span", { className: "chip " + (e.risk.level === "critical" ? "critical" : "bad") }, icon("shield"), e.risk.level === "critical" ? "Critical" : "High"), outcome && h("span", { className: "chip bad" }, icon("x"), outcome), h("time", {}, clock(e.ts))),
+    isOpen && (raws.has(e.id) ? details(id, raws.get(e.id), r.changed) : h("p", { className: "dim small" }, "Loading…")));
 }
 
+const COMPACTED = "From here on, the agent works from a summary of everything above, not from the conversation itself";
+
+let arrived = null; // the event in the address that was already unfolded
 let layout = localStorage.getItem("timeline") === "line" ? "line" : "list";
 function setLayout(v) {
   localStorage.setItem("timeline", (layout = v));
@@ -181,7 +195,11 @@ async function timeline(id, query) {
   for (const [k, v] of [...params]) if (!v) params.delete(k);
   const t = await api(`/sessions/${enc(id)}/timeline?${params}`);
   const flat = t.turns.flatMap((u) => u.rows.flatMap((r) => (r.type === "reads" ? r.rows : [r])));
-  if (focus) { const r = flat.find((r) => r.event.id === focus || r.end?.id === focus); if (r && !open.has("-e" + r.event.id)) open.add("e" + r.event.id); }
+  // Unfold what leads to the event in the address, but only once, so that it can be folded again.
+  const arriving = focus && (arrived !== focus || shown !== id + "timeline");
+  const reveal = (key) => { open.add(key); open.delete("-" + key); };
+  arrived = focus;
+  if (arriving) { const r = flat.find((r) => r.event.id === focus || r.end?.id === focus); if (r) reveal("e" + r.event.id); }
   // Results can arrive after a row was opened, so refetch any that had none.
   await Promise.all(flat.filter((r) => open.has("e" + r.event.id) && (!raws.has(r.event.id) || (r.end && !raws.get(r.event.id).related.length))).map(async (r) => raws.set(r.event.id, await api(`/events/${r.event.id}`))));
 
@@ -196,6 +214,7 @@ async function timeline(id, query) {
 
   let divided = !t.last_reviewed;
   const last = t.turns.length - 1;
+  const keys = []; // what "Expand all" opens: the prompts, and the reads grouped under them
   const turns = t.turns.map((u, i) => {
     const rows = u.rows;
     const key = `t${id}${u.turn_id || i}`;
@@ -203,7 +222,10 @@ async function timeline(id, query) {
     const first = rows[0].type === "reads" ? rows[0].rows[0].event : rows[0].event;
     const prompt = first.kind === "prompt" ? first : null;
     const fresh = t.last_reviewed && rows.some((r) => (r.type === "reads" ? r.rows[0].event.ts : r.event.ts) > t.last_reviewed);
-    if (focus && rows.some(has)) { open.add(key); open.delete("-" + key); }
+    const groups = rows.filter((r) => r.type === "reads").map((r) => ["g" + r.rows[0].event.id, r]);
+    keys.push(key, ...groups.map(([k]) => k));
+    if (arriving && rows.some(has)) for (const k of [key, ...groups.filter(([, r]) => has(r)).map(([k]) => k)]) reveal(k);
+    const squeezed = rows.filter((r) => r.event?.kind === "context_compacted");
     const body = () => h("ol", { className: "steps" }, rows.filter((r) => !waiting(r)).filter((r) => filtered || r.event !== prompt || (prompt?.detail.text || "").length > 90 || r.event?.id === focus).flatMap((r) => {
       const ts = r.type === "reads" ? r.rows[0].event.ts : r.event.ts;
       const line = !divided && ts > t.last_reviewed && ((divided = true), h("li", { className: "divider" }, "New since you last reviewed"));
@@ -211,12 +233,13 @@ async function timeline(id, query) {
     }));
     const n = rows.reduce((s, r) => s + (r.type === "reads" ? r.rows.length : r.type === "action" ? 1 : 0), 0);
     const failed = rows.filter((r) => r.end?.kind === "tool_error").length;
-    return h("div", { className: "turnbox" + (fresh ? " fresh" : "") }, fold(key, h("span", { className: "turn-head" }, h("span", { className: "obj" }, prompt ? brief(prompt.detail.text || prompt.summary, 100) : i ? "Continued" : "Session start"),
-      h("span", { className: "tail" }, failed > 0 && h("span", { className: "chip bad" }, icon("x"), failed), n > 0 && h("span", { className: "dim small" }, count(n, "action")), h("time", {}, clock(u.ts)))), body, i === last || fresh || filtered));
+    return h("div", { className: "turnbox" + (fresh ? " fresh" : "") }, fold(key, h("span", { className: "turn-head" }, h("span", { className: "obj" }, prompt ? brief(prompt.detail.text || prompt.summary, 100) : squeezed.length ? `Context compacted ${describe(squeezed[0].event).text}` : i ? "Continued" : "Session start"),
+      h("span", { className: "tail" }, squeezed.length > 0 && h("span", { className: "chip squeezed", title: "The agent's conversation was replaced with a summary during this" }, icon("layers"), squeezed.length > 1 ? `Compacted ${squeezed.length}×` : "Compacted"), failed > 0 && h("span", { className: "chip bad" }, icon("x"), failed), n > 0 && h("span", { className: "dim small" }, count(n, "action")), h("time", {}, clock(u.ts)))), body, i === last || fresh || filtered));
   });
   return [
     h("div", { className: "filters" }, h("div", { className: "seg", role: "group", "aria-label": "Show" }, presets.map(([v, label, hint]) => h("button", { title: hint, "aria-pressed": String((params.get("preset") || "") === v), onclick: () => set("preset", v) }, label))),
       h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List, grouped by prompt"], ["line", "Line, drawn along time"]].map(([v, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === v), onclick: () => setLayout(v) }, icon(v)))),
+      foldAll("all", layout === "list" ? keys : [], flat.map((r) => "e" + r.event.id), context.refresh),
       h("button", { className: "icon-btn" + (extra ? " on" : ""), "aria-expanded": String(open.has("filters")), title: "More filters", "aria-label": "More filters", onclick: () => { open.has("filters") ? open.delete("filters") : open.add("filters"); context.refresh(); } }, icon("filter"), extra || null)),
     open.has("filters") && h("div", { className: "filters more" }, pick("category", "Any category", CATEGORIES.map((c) => [c, c])), pick("actor", "Anyone", [["user", "me"], ["agent", "agent"], ["subagent", "subagents"], ["system", "system"]]),
       pick("risk", "Any risk", [["normal", "normal and up"], ["high", "high and up"], ["critical", "critical"]]), t.last_reviewed && pick("since", "Any time", [[t.last_reviewed, "since I last reviewed"]]),
@@ -246,11 +269,11 @@ async function state(id) {
         h("p", { className: "dim small" }, "What the agent is probably working from. Not its exact context: the system prompt, tool definitions and some messages are not visible here."))),
     h("div", { className: "layers" },
       s.base.kind === "summary"
-        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => [long(s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
+        ? layer("sum", "layers", "Compaction summary", `${s.base.trigger}, ${ago(s.base.ts)}`, () => !s.base.text ? h("p", { className: "dim" }, "This agent does not share its summary.") : [long(s.base.text), h("p", { className: "dim small" }, "The latest messages were also kept word for word, and the summary was written without seeing them. ", link(s.base.event_id, "See it in the timeline")),
             s.summary_changes && fold("diff" + id, "What changed from the previous summary", () => s.summary_changes.map((c) => h("pre", { className: c.sign === "+" ? "add" : "del" }, c.text || " ")))])
         : layer("sum", "user", "Your first prompt", "nothing has been compacted yet", () => h("div", { className: "quote" }, words(s.base.text || "Not recorded"))),
       s.possibly_dropped.length > 0 && layer("drop", "alert", `${count(s.possibly_dropped.length, "instruction")} possibly dropped`, "from the summary", () => [h("ul", {}, s.possibly_dropped.map((d) => h("li", {}, link(d.event_id, d.text)))), h("p", { className: "dim small" }, "Found by comparing words, so check before relying on it.")], true),
-      layer("ins", "book", s.instructions.length ? count(s.instructions.length, "instruction file") : "Instruction files", s.instructions.length ? "loaded" : "none recorded", () => s.instructions.length ? h("ul", { className: "lines" }, s.instructions.map((f) => h("li", { title: f.path }, link(f.event_id, f.path), f.before_compaction && h("span", { className: "dim small" }, " before the compaction")))) : h("p", { className: "dim" }, "None recorded")),
+      layer("ins", "book", s.instructions.length ? count(s.instructions.length, "instruction file") : "Instruction files", s.instructions.length ? "loaded" : "none recorded", () => s.instructions.length ? h("ul", { className: "lines" }, s.instructions.map((f) => h("li", { title: f.path }, link(f.event_id, f.path), f.before_compaction && h("span", { className: "dim small" }, " before the compaction")))) : h("p", { className: "dim" }, "None recorded. Not every agent reports them.")),
       layer("since", "clock", s.base.kind === "summary" ? "Since the compaction" : "Since then", `${count(s.since.prompts.length, "prompt")}, ${count(actions, "action")}, ${count(s.since.files.length, "file")} edited`, () => [did(s.since.actions), h("ul", { className: "lines" }, s.since.prompts.map((p) => h("li", {}, link(p.event_id, p.text))), s.since.files.map((f) => h("li", {}, h("code", {}, f))))]),
       s.plan && layer("plan", "check", "Plan", plan.length ? `${done} of ${plan.length} done` : "", () => plan.length ? h("ul", { className: "tasks" }, plan.map((t) => h("li", { className: t.status }, icon(t.status === "completed" ? "check" : t.status === "in_progress" ? "spark" : "dot"), t.content || t.activeForm))) : long(s.plan.text))),
   ];
@@ -260,7 +283,14 @@ async function state(id) {
 
 let shown = ""; // which session and tab is on screen
 let latest = 0;
+let due = false; // the user did something that is not drawn yet
 let wide = null; // the user's choice, or null to follow the view: the line needs the room
+/** Whether a session stays on the map. Exactly one of the three is on. */
+const keeping = (id, now) => h("div", { className: "seg small", role: "group", "aria-label": "On the canvas" }, [
+  ["pin", "Pin", "Always on the canvas, even when it is closed or inactive. It does not move to the Trash by itself"],
+  ["default", "Default", "On the canvas until it is closed or inactive for a day. After 14 days without activity it moves to the Trash"],
+  ["hide", "Hide", "Off the canvas, unless something new happens in it. After 14 days without activity it moves to the Trash"],
+].map(([v, text, hint]) => h("button", { title: hint, "aria-pressed": String(v === now), onclick: () => v !== now && context.keep(id, v) }, text)));
 const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
 
 /** Where something is, from the outside in. */
@@ -330,7 +360,7 @@ function renderPlace(key, refresh) {
   const list = context.nodes().filter((n) => inside(key, n));
   const group = kindOf(key) === "group";
   const project = group && list.length ? keysOf(list[0]).project : null;
-  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`))); };
+  const row = (n) => { const st = statusOf(n.status, n.level); return h("a", { href: sessionUrl(n.session_id), title: sessionTip(n, label(n)) }, h("span", { className: "tile small " + st.tone, title: st.hint }, icon(st.icon)), h("span", { className: "grow" }, h("span", {}, label(n)), h("small", { className: "dim" }, `${st.label} · ${ago(n.since)}`)), agentMark(n)); };
   const section = (title, note, ...inside) => h("section", { className: "members" }, h("h2", {}, title, h("span", { className: "dim small" }, note)), inside);
   // A dashed box, as on the map.
   const cluster = (g, rows) => h("div", { className: "members cluster", "data-tint": colorOf(g) }, h("h3", {}, h("a", { href: placeUrl(g), title: description(g) }, name(g)), h("span", { className: "dim small" }, count(rows.length, "session"))), rows.map(row));
@@ -363,20 +393,21 @@ function renderPlace(key, refresh) {
 
 export async function render({ session: id, place, view, query }, refresh) {
   const mine = ++latest;
+  if (refresh !== "live") due = true;
   if (place) return renderPlace(place, refresh);
   picking = null;
   if (!id) {
-    panel.hidden = true;
-    panel.replaceChildren();
+    panel.hidden = true; // what it showed stays while it closes
     shown = "";
     return null;
   }
   const c = await api(`/sessions/${enc(id)}/card`);
   if (shown !== id + view) picked.delete(id);
-  const body = await { "": now, timeline, state }[view in { timeline: 1, state: 1 } ? view : ""](id, query, c);
+  const body = await { "": now, timeline, state, changes: (...a) => diffs(context, ...a) }[view in { timeline: 1, state: 1, changes: 1 } ? view : ""](id, query, c);
   if (mine !== latest || route_changed(id)) return null;
   if (refresh && panel.contains(document.activeElement) && document.activeElement.matches("input")) return c; // do not disturb typing
-  if (refresh && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
+  if (!due && !getSelection().isCollapsed && panel.contains(getSelection().anchorNode)) return c; // or copying
+  due = false;
   const st = statusOf(c.status, c.needs[0]?.level);
   const tab = (v, label, ico, hint) => h("a", { title: hint, href: sessionUrl(id, v), "aria-current": v === view ? "page" : null }, icon(ico), label);
   const goal = c.goal?.text || "";
@@ -399,10 +430,10 @@ export async function render({ session: id, place, view, query }, refresh) {
         !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
-      h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label),
+      h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true), !c.trashed && keeping(id, c.show)),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
-      h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
+      h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("changes", "Changes", "pencil", "What it changed, by file and function, and why"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
     h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
   trim();
   const s = panel.querySelector(".scroll");

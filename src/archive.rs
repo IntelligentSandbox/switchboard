@@ -127,23 +127,6 @@ fn resume(harness: &str, session: &str, cwd: &str) -> Option<String> {
     Some(format!("cd '{}' && {}", cwd.replace('\'', r"'\''"), h.resume(session)))
 }
 
-/// Puts a saved session on the map, where it stays until it is hidden or goes to the trash, or takes it off.
-/// Returns the session, or None if there is no such entry or its session was deleted.
-pub fn show(store: &Store, id: i64, on: bool, now: i64) -> Result<Option<String>> {
-    let session: Option<String> =
-        store.db.query_row("SELECT session_id FROM archive WHERE id = ? AND NOT deleted", [id], |r| r.get(0)).optional()?.flatten();
-    let Some(s) = session else { return Ok(None) };
-    if deleted(store, &s)?.is_some() {
-        return Ok(None);
-    }
-    store.set_session(&s, "shown_until", on.then_some(i64::MAX))?;
-    store.set_session(&s, "hidden_at", (!on).then_some(now))?;
-    if on {
-        store.set_session(&s, "touched", now)?;
-    }
-    Ok(Some(s))
-}
-
 /// Whether the session itself was deleted: "trash" while it can be restored, then "erased".
 pub fn deleted(store: &Store, session: &str) -> Result<Option<&'static str>> {
     Ok(if !layout::known(store, session)? {
@@ -227,42 +210,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_session_that_is_not_deleted_can_go_on_the_map() {
+    fn the_copy_outlives_the_session() {
         let mut s = Store::memory();
         views::tests::waiting(&mut s, "a", "/one", "make", 1000);
-        let id = save(&s, "a", Some("/one"), &[said("user", "Fix tax")], false, 2000).unwrap().unwrap();
-        let late = 40 * 86_400_000;
-        s.exec("INSERT INTO cleared (event_id, ts) SELECT id, 1 FROM events", &[]).unwrap();
-        let on_map = |s: &Store| views::overview(s, late, false).unwrap().len();
-        assert_eq!(on_map(&s), 0);
-        assert_eq!((show(&s, id, true, late).unwrap().as_deref(), on_map(&s)), (Some("a"), 1), "it stays whatever its age");
-
+        save(&s, "a", Some("/one"), &[said("user", "Fix tax")], false, 2000).unwrap().unwrap();
+        assert_eq!(deleted(&s, "a").unwrap(), None);
         trash::put(&s, "session:a", 3000).unwrap();
-        assert_eq!((deleted(&s, "a").unwrap(), show(&s, id, true, late).unwrap(), on_map(&s)), (Some("trash"), None, 0));
+        assert_eq!(deleted(&s, "a").unwrap(), Some("trash"));
         trash::purge(&s, 3000 + trash::KEEP).unwrap();
-        assert_eq!((deleted(&s, "a").unwrap(), show(&s, id, true, late).unwrap()), (Some("erased"), None));
-        assert!(s.session("a").unwrap().is_empty() && list(&s, "").unwrap().len() == 1, "the copy stays");
-        assert_eq!(show(&s, 99, true, late).unwrap(), None);
-    }
-
-    #[test]
-    fn a_hidden_session_stays_off_the_map_until_something_new_happens() {
-        let mut s = Store::memory();
-        views::tests::waiting(&mut s, "a", "/one", "make", 1000);
-        let id = save(&s, "a", Some("/one"), &[said("user", "Fix tax")], false, 2000).unwrap().unwrap();
-        let on_map = |s: &Store, all| views::overview(s, 9000, all).unwrap().len();
-        show(&s, id, true, 2500).unwrap();
-        show(&s, id, false, 3000).unwrap();
-        assert_eq!((on_map(&s, false), on_map(&s, true)), (0, 1), "though it is recent and waiting");
-        assert_eq!(views::inbox(&s, 9000).unwrap().items.len(), 1, "what it waits for stays in the queue");
-        views::tests::waiting(&mut s, "a", "/one", "make", 5000);
-        assert_eq!(on_map(&s, false), 1);
-
-        // Restoring it from the trash shows it, even if it was hidden before.
-        show(&s, id, false, 6000).unwrap();
-        let entry = trash::put(&s, "session:a", 7000).unwrap();
-        trash::restore(&s, entry, 8000).unwrap();
-        assert_eq!(on_map(&s, false), 1);
+        assert_eq!(deleted(&s, "a").unwrap(), Some("erased"));
+        assert!(s.session("a").unwrap().is_empty() && list(&s, "").unwrap().len() == 1);
     }
 
     #[test]

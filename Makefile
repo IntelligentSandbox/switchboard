@@ -16,7 +16,7 @@ OPEN := Open the page with: sb open
 help: ## List the commands
 	@awk -F ':.*## ' '/^[a-z]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-install: ## Build sb and add its hooks to Claude Code (shows the change and asks first)
+install: ## Build sb and add its hooks to Claude Code and Codex (shows the change and asks first)
 	@command -v cargo >/dev/null || { echo "Rust is needed to build this: https://rustup.rs"; exit 1; }
 	cargo install --path . --locked --root "$(PREFIX)"
 	@"$(SB)" install
@@ -40,6 +40,6 @@ test: ## Run the linter and all tests
 	cargo clippy --all-targets -- -D warnings
 	cargo test
 
-uninstall: stop ## Restore your Claude Code settings and remove sb (keeps your recorded data)
+uninstall: stop ## Restore your agents' settings and remove sb (keeps your recorded data)
 	@"$(SB)" uninstall --yes
 	cargo uninstall --root "$(PREFIX)" sb

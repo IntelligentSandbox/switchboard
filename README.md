@@ -2,7 +2,7 @@
 
 Tells you which of your coding agents needs you, and gets you back up to speed when you switch to it.
 
-It records what Claude Code reports through its hooks and shows it in a local web page. This version is read-only: you still answer your agents in the terminal.
+It records what Claude Code and Codex report through their hooks and shows it in a local web page. This version is read-only: you still answer your agents in the terminal.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.png">
@@ -11,13 +11,15 @@ It records what Claude Code reports through its hooks and shows it in a local we
 
 ## Quickstart
 
-You need macOS, [Claude Code](https://code.claude.com) and [Rust](https://rustup.rs) 1.89 or newer.
+You need macOS, [Claude Code](https://code.claude.com) or the [Codex CLI](https://github.com/openai/codex), and [Rust](https://rustup.rs) 1.89 or newer.
 
-    make install    # builds sb, shows the exact change to ~/.claude/settings.json, then asks
+    make install    # builds sb, shows the exact change to your agents' settings, then asks
     make start      # runs the daemon in the background
     sb open         # opens the page in your browser
 
-Start a new Claude Code session and it appears on the map. Sessions that were already open do not.
+Start a new session and it appears on the map. Sessions that were already open do not.
+
+**Codex asks first:** the next time you start it, it says that hooks need review. Choose to trust them, or they do not run. If you install Codex later, run `sb install` again.
 
 | Command | What it does |
 |---|---|
@@ -25,7 +27,7 @@ Start a new Claude Code session and it appears on the map. Sessions that were al
 | `make status` | Says whether the daemon is running |
 | `make stop` | Stops the daemon |
 | `make install restart` | Updates after you pull a new version |
-| `make uninstall` | Restores your Claude Code settings and removes `sb`. Your data stays in `~/.switchboard` |
+| `make uninstall` | Restores your agents' settings and removes `sb`. Your data stays in `~/.switchboard` |
 
 The daemon does not start by itself after a reboot yet, so run `make start` again.
 
@@ -38,21 +40,23 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 `sb uninstall` restores your settings.
 </details>
 
-**Your settings are backed up.** `sb install` saves a copy in `~/.switchboard/claude-settings.before-install.json`, and `sb uninstall` puts it back. If you edited the settings in between, uninstall removes only Switchboard's hooks and keeps the copy.
+**Your settings are backed up.** `sb install` saves a copy in `~/.switchboard` (`claude-settings.before-install.json` and `codex-hooks.before-install.json`), and `sb uninstall` puts it back. If you edited the settings in between, uninstall removes only Switchboard's hooks and keeps the copy.
 
 ## What you see
 
-- **Map:** a frame per project, optional groups inside it, a card per session, and its subagents wired underneath. Colour, icon and label show who is working and who is stuck.
+- **Map:** a frame per project, optional groups inside it, a card per session, and its subagents wired underneath. Colour, icon and label show who is working and who is stuck. A small logo shows which agent it is, or its name if there is no logo for it.
 - **Next up:** the one thing to deal with now, above the map. Critical approvals come first, then the current project (the last one you opened), then the rest by waiting time.
 - **Queue:** the box at the top left of the map counts everything waiting for you. Press it to see it all in a panel beside the map, in place of **Next up**.
 - **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count.
-  - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
+  - **Pin, Default, Hide,** at the top: whether it stays on the canvas. *Default* shows it until it is closed or inactive for a day. *Pin* keeps it there, marked with a pin, and out of the Trash. *Hide* takes it off until something new happens in it. **Show all**, beside the zoom buttons, lists everything.
+  - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you. The list marks where the context was compacted, and one button expands or collapses all of it.
+  - **Changes:** the functions and types that changed, and for each, the line-by-line difference, the calls that changed it and what you had asked for. Click a call to see it in the timeline, and go back the same way. Show them as a list of files, or as the project's folders with a bar for the size of each change. Files the agent saved outside the project, such as plots, can be previewed or downloaded. Rust changes worth a second look are flagged: a public signature, new `unsafe` or `unwrap`, a removed test, a new dependency. Other languages show lines only.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
 - **Colors:** press the drop in a project's, group's or session's panel and pick a color to tint it on the map and in the sidebar. The drop shows the current color. Red, orange and yellow are not offered, because they mark what needs you.
 - **Sidebar:** the same projects, groups and sessions as a list. The arrows fold each level.
-- **Archive:** saved sessions and your own notes, searchable. Copy one as Markdown to give another agent the context, show or hide its session on the canvas, or copy the command that resumes it if Claude Code still has the session.
-- **Trash:** what you deleted, and sessions without activity for 14 days. Restore them within 30 days; after that, everything recorded about them is erased. To keep a conversation, save it to the Archive.
+- **Archive:** saved sessions and your own notes, searchable. Copy one as Markdown to give another agent the context, open its session (or restore it to the canvas if you deleted it), or copy the command that resumes it if the agent still has the session. A session that is hidden or closed shows on the canvas while it is open.
+- **Trash:** what you deleted, and sessions without activity for 14 days, unless they are pinned. Restore them within 30 days; after that, everything recorded about them is erased. To keep a conversation, save it to the Archive.
 - **Is it helping?** How often you switch projects, and how long you take to act.
 - **Rules:** what gets flagged as critical or high. Change a rule's level, turn it off, or add your own for a command (`docker system prune`) or files (`*.sql`, `migrations/`). Try a command to see what it would trigger, without running it. Keep several rulesets, for example a strict one and a bare one, and switch between them. Built-in rules can be deleted from a ruleset and reloaded later.
 - **Settings:** light or dark theme, whether messages are formatted (Markdown) or shown as written, notifications, breaks, whether focus fades or hides everything else, whether to ask before deleting, and saving every session automatically (off by default).
@@ -62,6 +66,8 @@ Hover over anything unfamiliar for an explanation.
 | A session: what it needs, and what changed | Its timeline, with subagents branching off |
 |---|---|
 | ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
+
+![The Changes tab as the project's folders: a file is open at a function whose public signature changed, with its difference, and the calls and the prompt behind it](docs/images/changes.png)
 
 **Arranging:** a new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
 
@@ -78,21 +84,25 @@ Press `+` beside **Projects** in the sidebar to make an empty project, which sta
 
 **Tidy up**, beside the zoom buttons, puts projects and unsorted sessions back into neat rows. Every move can be undone. Click a project, group or session to rename it or to focus on it. Focus holds everything else back, except critical approvals. You can focus on several at once.
 
-**Deleting:** hover over a project, group or session on the map and press the trash button, or use the one in its panel. It leaves the map but keeps running: deleting does not touch Claude Code's own session. It comes back by itself if you prompt it again, and critical approvals always show. The Trash and the Archive are separate, so a saved copy survives deleting.
+**Deleting:** hover over a project, group or session on the map and press the trash button, or use the one in its panel. It leaves the map but keeps running: deleting does not touch the agent's own session. It comes back by itself if you prompt it again, and critical approvals always show. The Trash and the Archive are separate, so a saved copy survives deleting.
 
-Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Click empty space on the map to close the open panels. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
+Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map, `s` collapse the sidebar to its icons. Click empty space on the map to close the open panels. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
 
 **Interruptions:** notifications for critical approvals start off. Turn them on in Settings; they need a Switchboard tab open. Everything else waits for a break: when you finish an item, or every 25 minutes.
+
+**Mute all**, near the bottom of the sidebar, holds every session back, as if you focused on nothing. Only critical approvals still appear in the queue, and they notify you only if you turned that on in Settings. Press it again to unmute and return to what you were focused on. Focusing on something also unmutes.
 
 ## Good to know
 
 - **If the daemon is stopped,** your agents carry on as normal, but what happens meanwhile is not recorded.
 - **Risk flags are advice.** They see the command, not what a script does when it runs. Changing one on the Rules page applies at once, to running sessions and to requests waiting for you; what already happened keeps its level. For conditions the page does not offer, copy `rules/default.toml` to `~/.switchboard/rules.toml` and restart the daemon. Your changes from the page go on top of either file.
 - **Terminal answers are inferred.** No hook reports them, so an approved command shows as waiting until it finishes. Use "Dismiss" if a request is no longer on screen.
-- **File changes** come from the agent's edit tools. Changes made by shell commands are not listed yet.
-- **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Deleting an entry does not erase the session's timeline. Taking a session out with the button in its panel can be undone for 30 days, but **Delete** on the Archive page is final.
-- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
-- Works with Claude Code on macOS. Linux is untested.
+- **Changes by shell commands** are found with `git`, so they need a git repository, and ignored files are left out. If you edit a file while a command runs, your edit counts as the command's. `SPEC.md` lists what is missed.
+- **Changed files are kept for 30 days,** before and after each call, up to 5 MB each. Files that can hold credentials, such as `.env`, are listed without their contents.
+- **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Removing an entry does not delete the session. Taking a session out with the button in its panel can be undone for 30 days, but **Remove from Archive** on the Archive page is final.
+- **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and unpinned sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
+- **Codex support is new** and tested less than Claude Code: see `docs/codex.md`. A failed Codex command can take 5 seconds to show as failed, and Codex does not share its compaction summaries or say which instruction files it loaded.
+- Works on macOS. Linux, and the desktop and IDE versions of Codex, are untested.
 
 ## Development
 
@@ -101,4 +111,4 @@ Debug builds read the UI from `src/ui/` on each request, so you can edit it and 
     make test       # linter and all tests
     cargo test --release --test e2e overhead -- --ignored --nocapture    # hook overhead, limit 20 ms at p95
 
-`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` lists what Claude Code's hooks do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.
+`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` and `docs/codex.md` list what the hooks of Claude Code and Codex do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.

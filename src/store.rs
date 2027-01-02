@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use std::path::Path;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 11] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+const MIGRATIONS: [&str; 13] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 const V1: &str = "
 CREATE TABLE raw (
@@ -135,6 +135,17 @@ UPDATE projects SET path = NULL;
 const V11: &str = "
 ALTER TABLE sessions ADD COLUMN x REAL;
 ALTER TABLE sessions ADD COLUMN y REAL;
+";
+
+const V12: &str = "
+ALTER TABLE sessions ADD COLUMN context_window INTEGER;
+";
+
+/// Versions of the files that agents changed, by the hash of their contents, and the events that need them.
+const V13: &str = "
+CREATE TABLE blobs (hash TEXT PRIMARY KEY, body BLOB NOT NULL);
+CREATE TABLE blob_refs (event_id INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (event_id, hash)) WITHOUT ROWID;
+CREATE INDEX blob_refs_hash ON blob_refs(hash);
 ";
 
 pub struct Store {

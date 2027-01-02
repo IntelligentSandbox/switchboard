@@ -97,7 +97,7 @@ pub struct Draft {
     pub cwd: Option<String>,
     /// Harness-neutral extras the views need, such as `command`, `path` or `question`.
     pub detail: Value,
-    /// What the risk rules look at. Not stored.
+    /// What the risk rules look at, and the files to compare. Not stored.
     pub action: Option<ToolAction>,
 }
 
@@ -106,6 +106,8 @@ pub struct ToolAction {
     pub command: Option<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
+    /// Files it removes, which are not repeated in `writes`.
+    pub deletes: Vec<String>,
     /// Text before and after an edit.
     pub change: Option<(String, String)>,
     /// Harness scratch directory, treated like the worktree.
@@ -140,5 +142,13 @@ pub struct Event {
 impl Event {
     pub fn detail_str(&self, key: &str) -> Option<&str> {
         self.detail.get(key).and_then(Value::as_str)
+    }
+
+    /// The files it is about. Some tools change several at once.
+    pub fn paths(&self) -> Vec<&str> {
+        match self.detail["paths"].as_array() {
+            Some(all) => all.iter().filter_map(Value::as_str).collect(),
+            None => self.detail_str("path").into_iter().collect(),
+        }
     }
 }

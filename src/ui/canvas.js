@@ -1,7 +1,7 @@
 // The map: a frame per project, groups inside it, a card per session, and its subagents wired underneath.
 // Unsorted sessions are cards without a frame around them.
 // Everything has a fixed place, so a card can change state without moving.
-import { UNSORTED, ago, colorOf, description, folder, go, h, icon, inFocus, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
+import { UNSORTED, agentMark, agentName, ago, colorOf, description, folder, go, h, icon, inFocus, keysOf, kindOf, label, name, placeUrl, position, sessionTip, sessionUrl, size, statusOf } from "./base.js";
 import * as dnd from "./drag.js";
 
 const W = 264, H = 124, GAP = 20, PAD = 20, HEAD = 48, SUB_H = 38, SUB_GAP = 8, SUB_IN = 34, FRAME_GAP = 36, GROUP_PAD = 14, GROUP_HEAD = 42, MAX_SUBS = 5, SNAP = 18, EMPTY_H = 64;
@@ -153,7 +153,7 @@ function around(boxes) {
 }
 
 /** `shown` lists the projects in order, because an empty one has no sessions to tell of it, and Unsorted if it has any. */
-export function draw(nodes, shown, { focus, selected }) {
+export function draw(nodes, shown, { focus, muted, selected }) {
   const projects = new Map(shown.map((key) => [key, { key, groups: new Map(), loose: [] }]));
   for (const n of nodes) {
     const { project, group } = keysOf(n);
@@ -176,7 +176,7 @@ export function draw(nodes, shown, { focus, selected }) {
 
   // `keys` is what the piece belongs to, so that dragging one thing takes its parts along.
   const add = (el, ...keys) => pieces.push({ el, keys });
-  const held = (n) => !inFocus(focus, n);
+  const held = (n) => muted || !inFocus(focus, n);
   const put = (m, x, y, ...around) => {
     const key = keysOf(m.s).session;
     const dim = held(m.s);
@@ -190,7 +190,7 @@ export function draw(nodes, shown, { focus, selected }) {
   for (const b of blocks) {
     const { x, y } = spots.get(b.key);
     const cards = b.parts.flatMap((p) => p.cards.map((c) => c.m.s));
-    add(frame(b.key, x, y, b, focus.length > 0 && !focus.includes(b.key) && cards.every(held), selected), b.key);
+    add(frame(b.key, x, y, b, (muted || (focus.length > 0 && !focus.includes(b.key))) && cards.every(held), selected), b.key);
     if (!b.parts.length) add(h("div", { className: "vacant", "data-key": b.key, style: { left: x + PAD + "px", top: y + HEAD + "px", width: W + "px", height: EMPTY_H + "px" } }, size(b.key) ? "Only older sessions" : "Drag sessions here"), b.key);
     for (const p of b.parts) {
       const [px, py] = [x + p.x, y + p.y];
@@ -204,7 +204,7 @@ export function draw(nodes, shown, { focus, selected }) {
   const active = document.activeElement?.dataset?.node; // keep keyboard focus across redraws
   world.replaceChildren(...pieces.map((p) => p.el));
   if (active) world.querySelector(`[data-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
-  if ((!touched && !selected) || !drawn) fit(false);
+  if ((!touched && !selected) || !drawn) fit(drawn);
   drawn = true;
 }
 let drawn = false;
@@ -224,10 +224,10 @@ function bin(key, text, style = {}) {
 
 function card(s, x, y, dim, selected) {
   const st = statusOf(s.status, s.level);
-  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
-    "aria-label": `${st.label}: ${label(s)}, ${name(keysOf(s).project)}`, style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
+  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}${s.visiting ? " visiting" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
+    "aria-label": [`${st.label}: ${label(s)}`, name(keysOf(s).project), agentName(s)].join(", "), style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
     h("div", { className: "node-title" }, label(s)),
-    h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim" }, ago(s.since))));
+    h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim foot-end" }, s.visiting && h("span", { className: "pin", title: "Hidden, closed or inactive: it is only here while it is open. Pin it in its panel to keep it here" }, icon("hide")), s.pinned && h("span", { className: "pin", title: "Pinned: it stays on the canvas, whatever its age. Change that in its panel" }, icon("pin")), agentMark(s), ago(s.since))));
 }
 
 function sub(s, a, x, y, dim) {
@@ -241,8 +241,17 @@ function sub(s, a, x, y, dim) {
 // On narrow windows the panel lies over the map instead of beside it.
 const room = () => {
   const pad = innerWidth > 900 ? 40 : 16;
-  return { left: pad, top: 136, w: root.clientWidth - 2 * pad, h: root.clientHeight - 136 - 68 };
+  return { left: pad, top: 136, w: widthAtRest() - 2 * pad, h: root.clientHeight - 136 - 68 };
 };
+/** The map's width once the panels beside it have finished moving, so that the map can move along with them. */
+function widthAtRest() {
+  const moving = document.getAnimations().filter((a) => a instanceof CSSTransition && a.effect.target.matches("#panel, #queue, #side"));
+  const times = moving.map((a) => a.currentTime);
+  for (const a of moving) a.currentTime = a.effect.getComputedTiming().endTime - 0.01;
+  const width = root.clientWidth;
+  moving.forEach((a, i) => { a.currentTime = times[i] ?? 0; });
+  return width;
+}
 
 function show(r, smooth, max = 1) {
   const v = room();

@@ -3,7 +3,7 @@ use crate::daemon::{App, now, rulesets};
 use crate::event::Level;
 use crate::layout::{self, Key};
 use crate::risk::{Changes, Own, Rulesets, SetChange};
-use crate::{adapter, archive, attention, trash, views};
+use crate::{adapter, archive, attention, changes, trash, views};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -54,11 +54,14 @@ fn found(v: Option<impl serde::Serialize>) -> Reply {
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/inbox", get(inbox))
-        .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all)?))))
-        .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store())?))))
-        .route("/sessions/{id}/card", get(async |State(a): Ctx, Path(id): Path<String>| found(views::card(&a.store(), &id, now())?)))
+        .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all, o.open.as_deref())?))))
+        .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store(), None)?))))
+        .route("/sessions/{id}/card", get(card))
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
         .route("/sessions/{id}/timeline", get(timeline))
+        .route("/sessions/{id}/changes", get(what_changed))
+        .route("/sessions/{id}/files", get(files))
+        .route("/blobs/{hash}", get(blob))
         .route("/sessions/{id}/open", post(open))
         .route("/sessions/{id}/note", post(note))
         .route("/events/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(views::event(&a.store(), id)?)))
@@ -76,9 +79,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/colors", post(color))
         .route("/trash", get(async |State(a): Ctx| found(Some(trash::list(&a.store())?))).post(trash_put))
         .route("/trash/{id}/restore", post(trash_restore))
+        .route("/sessions/{id}/show", post(show))
         .route("/sessions/{id}/restore", post(session_restore))
         .route("/sessions/{id}/unarchive", post(unarchive))
-        .route("/archive/{id}/canvas", post(archive_canvas))
         .route("/groups", post(gather))
         .route("/moves", post(shift))
         .route("/positions", post(position))
@@ -97,6 +100,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
         .route("/markdown.js", get(|| async { file(JS, ui!("markdown.js")) }))
+        .route("/tree.js", get(|| async { file(JS, ui!("tree.js")) }))
+        .route("/changes.js", get(|| async { file(JS, ui!("changes.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
@@ -129,6 +134,8 @@ async fn needs_token(State(app): Ctx, headers: HeaderMap, req: Request, next: Ne
 struct Overview {
     #[serde(default)]
     all: bool,
+    /// The session whose panel is open.
+    open: Option<String>,
 }
 
 async fn inbox(State(a): Ctx) -> Reply {
@@ -140,7 +147,7 @@ async fn inbox(State(a): Ctx) -> Reply {
         v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
     }
     v["confirm_delete"] = json!(store.setting("confirm_delete")?.as_deref() != Some("0")); // on until turned off
-    v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!(h.capabilities()))).collect::<serde_json::Map<_, _>>().into();
+    v["harnesses"] = adapter::all().iter().map(|h| (h.id().to_owned(), json!({"name": h.name(), "supports": h.capabilities()}))).collect::<serde_json::Map<_, _>>().into();
     Ok(Json(v))
 }
 
@@ -151,6 +158,50 @@ async fn timeline(State(a): Ctx, Path(id): Path<String>, Query(f): Query<views::
 fn changed(a: &App, session: Option<&str>) -> Reply {
     let _ = a.updates.send(json!({"type": "change", "session_id": session}));
     Ok(Json(json!({"ok": true})))
+}
+
+async fn card(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let card = tokio::task::spawn_blocking(move || {
+        let store = a.store();
+        let Some(card) = views::card(&store, &id, now())? else { return anyhow::Ok(None) };
+        let found = changes::load(&store, &id, card.last_reviewed.unwrap_or(0), None)?;
+        drop(store); // comparing versions can take a moment
+        let mut v = serde_json::to_value(card)?;
+        v["changed"] = changes::brief(found);
+        Ok(Some(v))
+    });
+    found(card.await??)
+}
+
+#[derive(Deserialize)]
+struct Changed {
+    #[serde(default)]
+    since: i64,
+    call: Option<i64>,
+}
+
+async fn what_changed(State(a): Ctx, Path(id): Path<String>, Query(c): Query<Changed>) -> Reply {
+    let found = tokio::task::spawn_blocking(move || {
+        let found = changes::load(&a.store(), &id, c.since, c.call)?;
+        anyhow::Ok(changes::show(found))
+    });
+    found.await?.map(Json).map_err(Into::into)
+}
+
+/// Every file of the worktrees that the session changed something in.
+async fn files(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let found = tokio::task::spawn_blocking(move || {
+        let roots = changes::roots(&a.store(), &id)?;
+        anyhow::Ok(changes::listings(roots))
+    });
+    found.await?.map(Json).map_err(Into::into)
+}
+
+/// A kept version of a file. It is the agent's, so the browser must never run or show it by itself.
+async fn blob(State(a): Ctx, Path(hash): Path<String>) -> Result<Response, Fail> {
+    let Some(body) = changes::blob(&a.store(), &hash)? else { return Err(Fail(StatusCode::NOT_FOUND, "no longer kept".into())) };
+    let headers = [(header::CONTENT_TYPE, "application/octet-stream"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_DISPOSITION, "attachment"), (header::CACHE_CONTROL, "no-store")];
+    Ok((headers, body).into_response())
 }
 
 async fn open(State(a): Ctx, Path(id): Path<String>) -> Reply {
@@ -203,6 +254,8 @@ struct Settings {
     auto_projects: Option<bool>,
     /// Any of "project:1", "group:2" and "session:abc". Empty for no focus.
     focus: Option<Vec<String>>,
+    /// Hold everything back.
+    muted: Option<bool>,
 }
 
 async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
@@ -219,6 +272,7 @@ async fn settings(State(a): Ctx, Json(s): Json<Settings>) -> Reply {
         ("auto_projects", s.auto_projects.map(flag)),
         ("break_minutes", s.break_minutes.map(|n| n.clamp(1, 480).to_string())),
         ("review_limit", s.review_limit.map(|n| n.clamp(1, 100).to_string())),
+        ("muted", s.muted.map(flag)),
         ("focus", s.focus.map(|f| f.join("\n"))),
     ];
     for (k, v) in values {
@@ -327,18 +381,17 @@ async fn unarchive(State(a): Ctx, Path(id): Path<String>) -> Reply {
 }
 
 #[derive(Deserialize)]
-struct Canvas {
-    show: bool,
+struct Shown {
+    show: layout::Show,
 }
 
-async fn archive_canvas(State(a): Ctx, Path(id): Path<i64>, Json(c): Json<Canvas>) -> Reply {
-    let session = archive::show(&a.store(), id, c.show, now())?
-        .ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot be shown or hidden.".into()))?;
-    let _ = changed(&a, Some(&session));
-    Ok(Json(json!({"session_id": session})))
+/// Pins a session to the map, hides it, or leaves that to its age.
+async fn show(State(a): Ctx, Path(id): Path<String>, Json(s): Json<Shown>) -> Reply {
+    let ok = layout::show(&a.store(), &id, s.show, now())?;
+    changed_if(&a, ok)
 }
 
-/// Says too whether the session itself was deleted, and whether it is on the canvas.
+/// Says too whether the session itself was deleted.
 fn archive_get(a: &App, id: i64) -> Reply {
     let store = a.store();
     let mut v = archive::get(&store, id)?;
@@ -346,7 +399,6 @@ fn archive_get(a: &App, id: i64) -> Reply {
         && let Some(s) = v["session_id"].as_str().map(str::to_owned)
     {
         v["deleted"] = json!(archive::deleted(&store, &s)?);
-        v["on_canvas"] = json!(views::overview(&store, now(), false)?.iter().any(|n| n.session_id == s));
     }
     found(v)
 }
