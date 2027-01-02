@@ -1,6 +1,6 @@
 # Codex hooks: M2 findings
 
-What Switchboard can rely on, tested against the **Codex CLI 0.180.0** on macOS (2027-01-01). Most of it ran the real Codex against a scripted stand-in for the model; one short session used OpenAI's own. `SPEC.md` lists what that leaves untested.
+What Switchboard can rely on, tested against the **Codex CLI 0.180.0** on macOS (2027-01-01). Most of it ran the real Codex against a scripted stand-in for the model; one short session used OpenAI's own (see Not tested).
 
 **Verdict: the hooks are enough to show what Codex does and when it needs me, but not how things went.** For that, Switchboard also reads the transcript.
 
@@ -33,6 +33,13 @@ The transcript (`rollout-*.jsonl`) has no documented format. An item's `id` is t
 - **Compaction summaries are not available.** `PostCompact` has only `trigger`, and with OpenAI's models the transcript's copy is empty.
 - **`SessionEnd` can arrive for a session that never began,** for example after `/new`.
 - There is no hook for loaded instruction files or web searches.
+
+## Not tested
+
+- Approvals, questions, subagents and a real usage limit with OpenAI's own models. That one session covered a failing command, an edit and `/compact`.
+- Daily use, so the success tests in `SPEC.md` are unproven for Codex.
+- Finding what a call changed (M3) with the real Codex.
+- The desktop app, the IDE extension, cloud tasks, and Linux.
 
 ## Recording again
 

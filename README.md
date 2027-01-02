@@ -101,7 +101,7 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 - **Changed files are kept for 30 days,** before and after each call, up to 5 MB each. Files that can hold credentials, such as `.env`, are listed without their contents.
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Removing an entry does not delete the session. Taking a session out with the button in its panel can be undone for 30 days, but **Remove from Archive** on the Archive page is final.
 - **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and unpinned sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
-- **Codex support is new** and tested less than Claude Code: see the status in `SPEC.md`. A failed Codex command can take 5 seconds to show as failed, and Codex does not share its compaction summaries or say which instruction files it loaded.
+- **Codex support is new** and tested less than Claude Code: see `docs/codex.md`. A failed Codex command can take 5 seconds to show as failed, and Codex does not share its compaction summaries or say which instruction files it loaded.
 - Works on macOS. Linux, and the desktop and IDE versions of Codex, are untested.
 
 ## Development
