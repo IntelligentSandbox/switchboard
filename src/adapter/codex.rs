@@ -23,8 +23,13 @@ impl Harness for Codex {
         "Codex"
     }
 
+    fn asks<'a>(&self, p: &'a Value) -> Option<&'a str> {
+        (p["hook_event_name"] == "PermissionRequest").then(|| p["session_id"].as_str())?
+    }
+
+    // Codex hides its own prompt while a hook waits.
     fn capabilities(&self) -> Capabilities {
-        Capabilities { approve: true, inject_context: true, subagents: true, compaction_summary: false }
+        Capabilities { approve: false, inject_context: true, subagents: true, compaction_summary: false }
     }
 
     fn normalize(&self, p: &Value) -> Vec<Item> {

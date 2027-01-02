@@ -3,7 +3,9 @@ use crate::daemon::{App, now, rulesets};
 use crate::event::Level;
 use crate::layout::{self, Key};
 use crate::risk::{Changes, Own, Rulesets, SetChange};
-use crate::{adapter, archive, attention, changes, trash, views};
+use crate::requests::{self, Refused};
+use crate::{adapter, archive, attention, changes, terminal, trash, views};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -20,9 +22,9 @@ use tokio::sync::broadcast::error::RecvError;
 macro_rules! ui {
     ($name:literal) => {
         if cfg!(debug_assertions) {
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/", $name)).unwrap_or_default()
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/", $name)).unwrap_or_default()
         } else {
-            include_str!(concat!("ui/", $name)).to_owned()
+            include_str!(concat!("../ui/", $name)).to_owned()
         }
     };
 }
@@ -54,7 +56,7 @@ fn found(v: Option<impl serde::Serialize>) -> Reply {
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/inbox", get(inbox))
-        .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all, o.open.as_deref())?))))
+        .route("/overview", get(overview))
         .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store(), None)?))))
         .route("/sessions/{id}/card", get(card))
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
@@ -66,6 +68,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions/{id}/note", post(note))
         .route("/events/{id}", get(async |State(a): Ctx, Path(id): Path<i64>| found(views::event(&a.store(), id)?)))
         .route("/events/{id}/clear", post(clear))
+        .route("/events/{id}/answer", post(answer))
+        .route("/sessions/{id}/terminal", get(live))
         .route("/settings", post(settings))
         .route("/stats", get(async |State(a): Ctx, Query(s): Query<Stats>| found(Some(views::stats(&a.store(), now(), s.today)?))))
         .route("/names", post(rename))
@@ -103,6 +107,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tree.js", get(|| async { file(JS, ui!("tree.js")) }))
         .route("/changes.js", get(|| async { file(JS, ui!("changes.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
+        .route("/terminal.js", get(|| async { file(JS, ui!("terminal.js")) }))
+        .route("/requests.js", get(|| async { file(JS, ui!("requests.js")) }))
+        .route("/chaos.js", get(|| async { file(JS, ui!("chaos.js")) }))
+        .route("/vendor/xterm.js", get(|| async { file(JS, ui!("vendor/xterm.js")) }))
+        .route("/vendor/xterm-webgl.js", get(|| async { file(JS, ui!("vendor/xterm-webgl.js")) }))
+        .route("/vendor/xterm.css", get(|| async { file("text/css; charset=utf-8", ui!("vendor/xterm.css")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
         .nest("/api/v1", api)
         .layer(middleware::from_fn_with_state(app.clone(), local_only))
@@ -125,7 +135,10 @@ async fn local_only(State(app): Ctx, headers: HeaderMap, req: Request, next: Nex
 }
 
 async fn needs_token(State(app): Ctx, headers: HeaderMap, req: Request, next: Next) -> Response {
-    let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+    let text = |h| headers.get(h).and_then(|v| v.to_str().ok());
+    // A page cannot set headers on a WebSocket, except for the protocols it offers.
+    let offered = || text(header::SEC_WEBSOCKET_PROTOCOL)?.split(',').find_map(|p| p.trim().strip_prefix("token."));
+    let given = text(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).or_else(offered).unwrap_or_default();
     let same = given.len() == app.token.len() && given.bytes().zip(app.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
     if same { next.run(req).await } else { Fail(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response() }
 }
@@ -138,11 +151,20 @@ struct Overview {
     open: Option<String>,
 }
 
+async fn overview(State(a): Ctx, Query(o): Query<Overview>) -> Reply {
+    let mut nodes = serde_json::to_value(views::overview(&a.store(), now(), o.all, o.open.as_deref())?)?;
+    for n in nodes.as_array_mut().into_iter().flatten() {
+        n["terminal"] = json!(a.pane(n["session_id"].as_str().unwrap_or_default())?.is_some());
+    }
+    Ok(Json(nodes))
+}
+
 async fn inbox(State(a): Ctx) -> Reply {
     let (store, now) = (a.store(), now());
     let mut v = serde_json::to_value(views::inbox(&store, now)?)?;
     v["attention"] = serde_json::to_value(attention::load(&store, now)?)?;
     v["names"] = layout::names(&store)?;
+    v["answerable"] = json!(a.requests.answerable());
     for flag in ["archive_all", "focus_hides", "auto_projects"] {
         v[flag] = json!(store.setting(flag)?.as_deref() == Some("1"));
     }
@@ -168,6 +190,8 @@ async fn card(State(a): Ctx, Path(id): Path<String>) -> Reply {
         drop(store); // comparing versions can take a moment
         let mut v = serde_json::to_value(card)?;
         v["changed"] = changes::brief(found);
+        v["answerable"] = json!(a.requests.answerable());
+        v["terminal"] = json!(a.pane(&id)?.is_some());
         Ok(Some(v))
     });
     found(card.await??)
@@ -232,9 +256,30 @@ async fn clear(State(a): Ctx, Path(id): Path<i64>) -> Reply {
         let Some(e) = store.event(id)? else { return Err(Fail(StatusCode::NOT_FOUND, "not found".into())) };
         store.exec("INSERT OR IGNORE INTO cleared VALUES (?, ?)", &[&id, &now()])?;
         attention::acted(&store, &e.session_id, now())?;
+        a.requests.recorded(&store, &e.session_id, false)?;
         e.session_id
     };
     changed(&a, Some(&session))
+}
+
+/// Passes my answer to the hook that waits for it.
+async fn answer(State(a): Ctx, Path(id): Path<i64>, Json(given): Json<adapter::Answer>) -> Reply {
+    match requests::answer(&a, id, given, now()).await? {
+        Ok(_) => Ok(Json(json!({"ok": true}))),
+        Err(Refused::Over) => Err(Fail(StatusCode::CONFLICT, "Your answer was not used: this was already answered, or the agent stopped waiting.".into())),
+        Err(Refused::Confirm) => Err(Fail(StatusCode::PRECONDITION_REQUIRED, "This is critical. Confirm it to allow it.".into())),
+        Err(Refused::Wrong(why)) => Err(Fail(StatusCode::BAD_REQUEST, format!("Could not answer: {why}."))),
+    }
+}
+
+#[derive(Deserialize)]
+struct Screen {
+    cols: u16,
+    rows: u16,
+}
+
+async fn live(State(a): Ctx, Path(id): Path<String>, Query(s): Query<Screen>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["switchboard"]).on_upgrade(move |page| terminal::serve(a, id, s.cols, s.rows, page))
 }
 
 #[derive(Deserialize)]

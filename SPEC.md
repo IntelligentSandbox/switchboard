@@ -16,25 +16,24 @@ Running agents on different tasks makes me the bottleneck. Every switch costs me
 
 ## Status
 
-Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180.0. Linux is untested.
+Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180.0. On Linux the tests pass, but it has not been used with real agents.
 
 | Milestone | Status |
 |---|---|
-| M0: spike | Done. Remote approval is viable (`docs/hooks.md`) |
+| M0: spike | Done. Remote approval is viable (`docs/claude-code.md`) |
 | M1: read-only, Claude Code | Done. Both success tests held in real use |
 | M2: read-only, Codex | Built. Tested mostly against a scripted stand-in for the model, and not in daily use (`docs/codex.md`) |
 | M3: semantic changes | Done. Not tested with real Codex |
-| First public release | Not started |
-| M4: respond | Not started |
+| M4: respond | Done. Tried with real Claude Code sessions in tmux and herdr, not yet in daily use. Codex is answered in its terminal |
 | M5: multiple machines | Not started |
-| M6: context handoff | Not started |
-| M7: desktop app | Not started |
+| M6: desktop app | Not started |
+| First public release | Not started |
 
 Described below but not built: labels, and filters by function. Not tested: real task lists in the reconstructed state.
 
 ## Working on this
 
-- Do not start the public release or M4 until I ask. After each milestone, stop, so that I can use it for real work first.
+- Do not start a milestone or the public release until I ask. After each milestone, stop, so that I can use it for real work first. The public release comes after M6.
 - Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
 - Ask before adding a service, a queue or a second database.
 - Test adapters by replaying recorded payloads (`tests/fixtures/`).
@@ -43,7 +42,7 @@ Described below but not built: labels, and filters by function. Not tested: real
 
 ## Not building
 
-- A terminal multiplexer. herdr, tmux or a plain terminal owns the PTY. Switchboard talks to them through adapters and must stay useful with none installed.
+- A terminal multiplexer. herdr, tmux or a plain terminal owns the PTY. Switchboard shows their terminals through adapters (M4) and must stay useful with none installed.
 - An agent, orchestrator or auto-approver of its own. Much later, an outside agent may orchestrate through Switchboard (see Orchestration).
 - A sandbox. Risk flags are advisory.
 - Hosted service, accounts or a mobile app.
@@ -53,7 +52,7 @@ Described below but not built: labels, and filters by function. Not tested: real
     harness hook -> `sb hook` shim -> local daemon -> SQLite -> local web UI
                                           |
                                           +-> terminal adapters (M4, optional): herdr, tmux
-                                          +-> `sb mcp` (M6): lets agents fetch handoffs
+                                          +-> SSH links (M5): the daemons on my other machines
 
 One Rust binary, `sb`, holds all of it.
 
@@ -71,7 +70,7 @@ Three separate interfaces, so a tool can implement any subset:
 | Interface | Direction | Purpose | Implementations |
 |---|---|---|---|
 | `EventSource` | in | produces normalized events | Claude Code, Codex, any multiplexer |
-| `TerminalControl` (M4) | out | `list_panes`, `focus`, `send_text` | herdr, tmux, my own multiplexer later |
+| `TerminalControl` (M4) | both | streams one pane's screen, sends keys to it, resizes it | herdr, tmux, my own multiplexer later |
 | Daemon API | out | events, status and risk | web UI, desktop shell, a multiplexer sidebar |
 
 - In-tree adapters are Rust traits. Out-of-tree tools use the same versioned JSON messages over the daemon's Unix socket.
@@ -103,12 +102,12 @@ Every session opens on this card, not on the timeline. It must fit without scrol
 
 - **Goal:** my original prompt, in my words
 - **My note:** an optional one-liner I left when switching away
-- **Since you last reviewed:** functions changed, failures, my own actions
+- **Since you last reviewed:** functions changed, failures, compactions
 - **Needs from you:** the one question or decision, with its risk
 
 Depth is always one step away: card -> timeline -> single event -> raw payload. Everything comes from the event log and quotes the agent where relevant. There is no LLM summary.
 
-"Last reviewed" is when I last marked the session reviewed. From M4, replying to it counts too. Opening it, or dismissing a request, does not.
+"Last reviewed" is when I last marked the session reviewed. Replying to it from Switchboard counts too. Opening it, or dismissing a request, does not.
 
 ### Interruptions
 
@@ -174,20 +173,20 @@ Deterministic rules, and no LLM scoring. Every flag shows the rule that fired.
 - **The Archive** keeps sessions and notes, because harnesses delete old transcripts. It reads the harness's transcript, since the event log misses what was said while the daemon was down. It holds words and one line per action, not tool output or hidden reasoning.
 - **The Trash** holds sessions I deleted, and unpinned ones without activity for 14 days. After 30 days their data is erased and overwritten. Deleting never touches the harness's own session or the copy in the Archive.
 
-## First public release
-
-- One command, `curl -fsSL <release URL>/install.sh | sh`, with no Rust needed. It picks the prebuilt binary, checks its SHA-256, puts `sb` in `~/.local/bin`, then runs `sb install`. Never needs `sudo`. Updating is the same command again.
-- `sb service install` and `sb service uninstall` start the daemon at login and restart it after a crash: launchd on macOS, a systemd user unit on Linux. Like `sb install`, they show the file and ask first. `sb uninstall` also removes the service.
-- macOS binaries are signed and notarized. CI builds and publishes them from a git tag.
-- macOS and Linux first. Open source (Apache-2.0 or MIT). No account, no telemetry, everything local.
-- Useful within 2 minutes. `sb install` shows the exact change to each agent's settings and asks first, and `sb uninstall` restores them exactly.
-- From this release on, version the event schema and the local API. Document the adapter interface and ship recorded payloads, so contributors can add a harness without having it installed.
-
-*Done when:* on a clean machine, one command gives a running daemon that survives a reboot, and uninstalling leaves nothing behind except `~/.switchboard`.
-
 ## M4: respond
 
-In the session panel, the **Now** tab gets a chat below the re-entry card, so I can talk to that session, and answer whatever it asks, without finding its terminal. Messages go through the multiplexer. Answers go through the harness's hooks, so they also work without one.
+In the session panel, the **Now** tab gets the session's own terminal below the re-entry card, so I can talk to the agent without finding its window. There is no separate chat: the terminal is the chat. Requests can also be answered with buttons, through the harness's hooks, which works without a multiplexer too.
+
+**Terminal:**
+- It is the agent's real terminal, streamed from herdr or tmux, which keep owning it. Switchboard never starts a terminal or an agent. Closing the panel only disconnects.
+- **It must feel instant.** Drawn on the GPU, streamed over one WebSocket per terminal, with no polling. Nothing is connected while it is not on screen.
+- **Renderer:** xterm.js with its WebGL addon, kept in the repository (124 KB compressed). With six terminals repainting constantly it held 120 frames a second; ghostty-web reached 56, because it draws on the CPU, and restty is 4 MB and drew nothing under our content policy. Browsers allow about 16 GPU contexts, so they go to the terminals in view; any others are drawn without.
+- **Finding the pane:** the shim reports the pane it runs in. A pane belongs to the last session that reported from it and has not ended.
+- **Size:** the terminal takes the size of its place on the page. In tmux this happens only if nobody else has that window open and it has one pane. Otherwise it keeps its size and is scaled down.
+- **No multiplexer, or the session has ended:** the latest exchange is shown instead, and why there is no terminal.
+- **Replying counts as reviewing:** a prompt I send from this terminal, or an answer to a request, marks the session reviewed as of the moment I sent it.
+
+**Typing is locked while a request is open,** because a key could accept it. The daemon enforces this, not the page. Locking at the request is too late, because a key from just before it can still accept the prompt. So keys are held for 150 ms when a tool call begins, and dropped if it asks (measured in `docs/claude-code.md`). Not covered: a request that takes longer than that to come, and the network prompt of a sandboxed command, which no hook reports. I can unlock the terminal for that one request, to answer it there.
 
 **Rules for approvals:**
 - The harness's permission rules stay in force. Switchboard only relays my decision.
@@ -196,104 +195,86 @@ In the session panel, the **Now** tab gets a chat below the re-entry card, so I 
 - On timeout, daemon crash or disconnect, fall back to the harness's own prompt. Never default to allow.
 - Critical actions need a second confirmation.
 
-**Messages:**
-- **Layout:** the latest exchange and a text box. Earlier messages open in place, and tool calls stay in the timeline. The card above still fits without scrolling.
-- **Sending:** the daemon passes my message to the session's pane with `send_text`, as if I had typed it there. A message with several lines arrives as one prompt.
-- **Receiving:** both sides of the chat come from the event log, never from reading the terminal screen. So it also shows what I typed in the terminal, and works the same for every multiplexer.
-- **Delivery:** a message shows as "sending" until the harness reports it as a prompt. If that does not happen, say so and keep the text. Never resend automatically, because it could arrive twice.
-- **Replying counts as reviewing:** a message, or an answer to a request, marks the session reviewed as of the moment I sent it, once it has arrived. One that fails, or that came after I had already answered in the terminal, changes nothing.
-- **Finding the pane:** the shim reports the pane it runs in, if there is one. Check that the pane still runs that session before each send. If unsure, do not send.
-- **No multiplexer, or the session has ended:** the chat stays readable. Instead of the text box, it says why I cannot send. Requests can still be answered while the session runs.
+**Answers.** An open request appears above the terminal:
 
-**Answers.** When the session waits for me, the request appears in the chat, and its controls take the place of the text box:
-
-| The agent wants | What I can do in the chat |
+| The agent wants | What I can do |
 |---|---|
 | Approval for an action | Allow, or deny with an optional reason that the agent sees |
 | Answers to its questions | Pick one or several options, or write my own answer. Several questions are sent together |
 | Approval of a plan | Read the whole plan, then approve it, or send it back with what to change |
-| A form from an MCP server | Fill it in, decline or cancel |
-| Nothing: it finished, or stopped on an error | Write the next message, such as "continue". This one needs the multiplexer |
+| A form from an MCP server, or anything from Codex | Answer in the terminal. The request says so and unlocks it |
 
-- An answer is the return value of the waiting hook, tied to that one request. It is never typed into the terminal, where it could land on a different prompt.
-- The terminal prompt stays usable, and the first answer wins. If I answered there, the chat says so and removes the controls.
-- The text box is off while a request is open, because typed text could accept it. The daemon checks again just before sending a message. "No, do this instead" is a denial with a reason.
+- An answer is the return value of the waiting hook, tied to that one request. It is never typed into the terminal.
+- The terminal prompt stays usable, and the first answer wins. If I answered there, the controls disappear.
 - If several requests are open, for example from subagents, show them one at a time, critical ones first, then the oldest, each with who asked.
-- Whatever a hook cannot answer says so and offers to jump to the pane. Never guess with keystrokes.
-
-This changes the shim: for requests, it waits for my answer instead of returning at once, and its hook needs a longer timeout than today's 5 seconds. If the daemon is down or the time runs out, it returns nothing and the terminal prompt stays open.
+- Codex hides its own prompt while a hook waits, and so does Claude Code for forms. Waiting would block the terminal, so these hooks return at once (`docs/claude-code.md`, `docs/codex.md`).
 
 ### Chaos mode
 
-Replaces the map with every chat at once, laid out like a terminal multiplexer. For when I want to work with many agents side by side. Built last in M4, from the same chat as in the session panel.
+Replaces the map with every terminal at once, laid out like a terminal multiplexer. For when I want to work with many agents side by side.
 
 - **Switching:** click the Switchboard logo at the top of the sidebar. It turns into a Lorenz attractor with the logo's colors inverted, and clicking that brings back the map and the normal logo. Hovering over either one shows the other, as a preview of what a click does. It stays in the same place, also when the sidebar is collapsed, and has a tooltip and works from the keyboard.
-- **Tabs:** one per project, and one for Unsorted. Each shows its most urgent status and how many sessions wait for me.
-- **Panes:** in a tab, one pane per session that is on the map, tiled, with a group's sessions next to each other. Each has the name, the status, the conversation and a text box. One pane can fill the tab and go back.
-- **Look:** dense, monospaced and made for the keyboard: keys to change tab and pane, and to enlarge one.
-- **Not a terminal:** panes show the chat from the event log, never a terminal screen. So it works with every multiplexer, and Switchboard still does not own a PTY.
-- **Same rules:** approvals and messages work exactly as in the session panel. Each message goes to one session, never to several. Keys act only on the pane that has focus, and an approval needs a deliberate press, so that one that appears while I type is never accepted.
+- **Tabs:** one per project, and one for Unsorted. Each shows its most urgent status and how many sessions wait for me. Only the open tab's terminals are connected.
+- **Panes:** in a tab, one pane per session that is on the map, tiled, with a group's sessions next to each other. Each has the name, the status and the session's terminal, or its latest exchange if it has none. One pane can fill the tab and go back.
+- **Look:** dense, monospaced and made for the keyboard: keys to change tab and pane, and to enlarge one. All other keys go to the terminal.
+- **Same rules:** requests, the lock and replying work exactly as in the session panel. Keys go only to the pane that has focus, never to several.
 - **Attention:** the map stays the default, and the mode is remembered until I switch back. Focus and **Mute all** still hold sessions back. Changing tabs counts as switching projects. Seeing a pane does not count as reviewing it, but replying does.
 
-### To answer before building M4
-
-M0 already showed that allowing and denying a command works this way:
-1. Can a `PermissionRequest` hook answer `AskUserQuestion` and `ExitPlanMode` while the terminal prompt stays usable? The docs say it can return the answers; also try my own text, several options, and sending a plan back.
-2. Does an MCP form (`Elicitation` hook) appear in the terminal while the hook waits? If not, waiting would block the terminal, so leave forms to the terminal.
-3. Do approvals for file edits and MCP tools behave like those for commands?
-4. What can Codex answer through its hooks? The UI hides what it cannot.
-5. With each multiplexer, can the shim tell which pane it runs in?
-6. Is a message sent while the agent is working queued, or does it interrupt?
-7. Can a permission prompt open between the last check and the send, and take the text as its answer? If that cannot be ruled out, only allow sending when the agent has finished its turn.
-
-*Done when:* tests cover timeout, double answer, stale approval, daemon crash and a chat message sent as a permission prompt opens, and none of them results in an allow. Every kind of request in the table can be answered from the chat, or clearly points to the terminal. A chat message reaches the right session once, or I am told that it did not. In Chaos mode, I can reach and answer every session on the map without leaving it.
+*Done when:* tests cover timeout, double answer, stale approval, daemon crash and typing as a permission prompt opens, and none of them results in an allow. Every kind of request in the table can be answered from the page, or clearly points to the terminal. In Chaos mode, I can reach and answer every session on the map without leaving it.
 
 ## M5: multiple machines
 
-Hooks run where the agent runs, so every machine that runs agents needs `sb`. A multiplexer carries terminals between machines; Switchboard carries events.
+See and answer the agents on all my machines from one page, and see when an agent on one machine starts an agent on another.
 
-    laptop:  sb daemon (hub) + web UI  <--SSH--  workstation: sb daemon + herdr/tmux
-                                       <--SSH--  VPS:         sb daemon + herdr/tmux
+    laptop: sb daemon (hub) + web UI  --SSH-->  workstation: sb daemon + herdr/tmux
+                                      --SSH-->  VPS:         sb daemon + herdr/tmux
 
-- One daemon is the hub; the others forward events to it. All traffic goes over SSH. Nothing listens on a public port.
-- Replies and approvals route back to the daemon on the agent's host, which talks to that host's own multiplexer. The hub never drives a remote multiplexer directly.
-- Hosts spool events while offline and resume by sequence number. Meanwhile, show their last state as stale and disable actions on it. Their agents keep running and fall back to their own prompts.
-- Until then, view a remote machine by forwarding its UI port over SSH, one tab per machine.
+**What herdr gives us** (checked with 0.9.5). It connects machines over SSH and keeps a server on each.
 
-*Done when:* agents on two machines appear in one inbox, I can answer either, and dropping the network loses no events and approves nothing.
-
-## M6: context handoff
-
-Save what one agent learned and give it to another, across harnesses and machines.
-
-**Approach:** a structured handoff, not a transcript copy. Transcripts are harness-specific, large, and carry dead ends. A handoff is short, editable Markdown:
-
-- goal, and constraints I gave
-- decisions made, and approaches that failed
-- files and functions changed, key files read
-- open items
-- repo, branch, commit SHA, and links to the source events
-
-Files, functions, commit and my prompts come straight from the event log. Decisions, failed approaches and open items come from the source agent, which submits a draft through `sb mcp` when I ask it to, or from me. Mark those as agent-written. A compaction summary or an Archive entry can also seed one.
-
-**Delivery.** Only the idle-session case needs a terminal adapter:
-
-| Target | Method |
+| Need | From herdr? |
 |---|---|
-| New session | `SessionStart` hook adds the handoff |
-| Running session | added by hook when I send my next prompt, or the agent fetches it through `sb mcp` |
-| Idle session, no typing | terminal adapter sends a prompt (herdr, tmux) |
-| Anything else | copy to clipboard |
+| Which machines I have, and how to reach them | Yes: `herdr machine list --json` |
+| Starting an agent on another machine | Yes: `herdr --machine <name> agent start` |
+| Prompts, tool calls, approvals and changes | No. Only hooks report these, so each machine needs `sb` |
+| A live terminal from another machine | Only in its own window. `--machine` does not pass terminal streams to other programs |
 
-**Rules:**
-- I preview and edit every handoff, and choose its recipient. Agents cannot push to each other, and `sb mcp` serves only handoffs addressed to the calling session.
-- Treat the contents as untrusted: one agent may have read a malicious page. Deliver it as quoted reference material and never let it change permissions.
-- Redact secrets. Warn if the target's commit differs from the handoff's.
-- Default budget 2,000 tokens. Claude Code caps hook-added context at 10,000 characters, so enforce that too. Longer material is a file the agent can read.
+So herdr says where the machines are, and Switchboard has its own link to each. With only tmux, I add a machine by its SSH name.
 
-*Done when:* a Claude Code session's handoff starts a Codex session that continues the task without re-reading everything, with no multiplexer installed.
+**The link:**
+- The hub, where I open the page, starts `ssh <machine> sb link` and talks to that machine's daemon through it. Nothing listens on a port, and my SSH config and keys are used as they are. Switchboard never asks for or stores a password.
+- I choose which machines to connect. Switchboard never installs itself on one. If `sb` is missing or too old there, it shows the command to run.
+- **Events:** every daemon already keeps its own. The hub asks for those after the last one it has, so nothing is lost while the link is down, and there is no separate queue.
+- **Terminals, and files for the Changes tab,** are fetched over the link only when I look at them.
+- **Answers and keys** go to the daemon where the agent runs. It applies the same checks as today, including the typing lock, so a slow network cannot approve anything.
+- **Link down:** its sessions show their last state as stale, and actions on them are disabled. The agents keep running and use their own prompts.
+- **Trust goes one way:** a machine can only report its own sessions and receive my answers. It cannot see or control other machines.
+- Projects, names and reviews are kept on the hub. A folder is then a machine and a path, so one project can span machines.
 
-## M7: desktop app
+**On the map:**
+- Each card shows its machine, once there is more than one.
+- **An agent started by another agent** has its own card, joined by a line to the one that started it, also across machines. It joins that agent's project if its own folder has none.
+- The line is drawn only when it is certain. The first agent's `herdr agent start` names a machine and a pane, and the new session reports that same pane. If a script hid the command, or the agent was started another way, such as `ssh <machine> claude`, the card appears without a line.
+
+**Machines panel.** A button at the top right of the map, which opens a panel the way the queue's does at the top left, and stays in place. It shows how many machines are connected, and if one has a problem. The panel lists each machine, this one included:
+- its name, and whether it is connected, reconnecting, offline (since when), waiting for an SSH login, or missing `sb`
+- its multiplexers, such as herdr or tmux, and how many agents run there
+- expanded: its running sessions, each with its harness, status and project. Clicking one opens it
+- **Hide from map:** takes the machine's sessions off the map, out of the queue and out of Chaos mode until I show it again. It stays in the panel, faded. Its critical approvals still reach the queue
+
+**Order,** each step usable by itself:
+1. Linux with real agents, since most remote machines run it. File times there can be a few milliseconds behind the clock, so a change made right after a hook can be missed. Check that no agent is that fast
+2. the link, and sessions from all machines on one map and in one queue
+3. the Machines panel
+4. answers and terminals over the link
+5. lines between agents
+
+Until then, view a remote machine by forwarding its UI port over SSH, one tab per machine.
+
+To settle when this starts: whose changes to the risk rules apply on a remote machine, and how the same repository on two machines ends up in one project.
+
+*Done when:* agents on a Mac and a Linux machine appear on one map and in one queue, and I can answer both and type to both. Dropping the network loses no events and approves nothing. An agent that starts another through herdr on the other machine is joined to it by a line.
+
+## M6: desktop app
 
 Tauri shell around the same UI, for tray status and native notifications. Tauri over Electron: the backend is already Rust and the download is smaller. Trade-off: it uses each OS's own webview, so test the UI on each.
 
@@ -304,24 +285,53 @@ Tauri shell around the same UI, for tray status and native notifications. Tauri 
 
   Nothing else makes a sound. Several at once make one sound, and the system's mute and Do Not Disturb are respected.
 
+## First public release
+
+- One command, `curl -fsSL <release URL>/install.sh | sh`, with no Rust needed. It picks the prebuilt binary, checks its SHA-256, puts `sb` in `~/.local/bin`, then runs `sb install`. Never needs `sudo`. Updating is the same command again.
+- `sb service install` and `sb service uninstall` start the daemon at login and restart it after a crash: launchd on macOS, a systemd user unit on Linux. Like `sb install`, they show the file and ask first. `sb uninstall` also removes the service.
+- macOS binaries are signed and notarized. CI builds and publishes them from a git tag.
+- macOS and Linux first. Open source (MIT or Apache-2.0, as you choose). No account, no telemetry, everything local.
+- Useful within 2 minutes. `sb install` shows the exact change to each agent's settings and asks first, and `sb uninstall` restores them exactly.
+- From this release on, version the event schema and the local API. Document the adapter interface and ship recorded payloads, so contributors can add a harness without having it installed.
+
+*Done when:* on a clean machine, one command gives a running daemon that survives a reboot, and uninstalling leaves nothing behind except `~/.switchboard`.
+
 ## Later
 
 ### Orchestration (far future)
 
 I tell one agent what I want. It manages projects and other agents through Switchboard, and I watch it happen on the map.
 
-- **MCP server and API:** let any harness see what I see and act on it, such as making and arranging projects, starting agents, and giving them work. This grows out of `sb mcp` and the daemon API.
-- **Chat:** perhaps a button at the bottom right of the map, like the queue's at the top left, that opens a panel where I talk to the orchestrator.
+- **MCP server and API:** let any harness see what I see and act on it, such as making and arranging projects, starting agents, and giving them work. This is `sb mcp`, on top of the daemon API.
+- **Context handoff:** save what one agent learned and give it to another, across harnesses and machines (see below).
+- **Chat:** perhaps a button at the bottom right of the map, like those of the queue and the machines, that opens a panel where I talk to the orchestrator.
 - **Personal assistants,** such as Muse or Instinct, could connect the same way.
 
 Switchboard stays the place where this is shown and controlled. The agent that does the thinking is always an outside one.
 
 Starting points, to settle when this is planned:
 - What an orchestrator does is recorded and shown as its doing, not mine. Today a prompt it sends would look like my own.
-- It is off until I allow it, for each agent. The rules for approvals still hold, so it cannot approve anything for me.
-- Open: how Switchboard starts an agent without owning a terminal, and how an assistant in the cloud connects when nothing listens on a public port.
+- It is off until I allow it, for each agent. Until then agents cannot send each other anything through Switchboard. The rules for approvals still hold, so it cannot approve anything for me.
+- Starting an agent can go through herdr, which already does it on any connected machine. Open: how to do it without herdr, and how an assistant in the cloud connects when nothing listens on a public port.
 
-Build nothing for it yet. Until then, keep the daemon API and `sb mcp` free of anything that only one client or harness could use.
+Build nothing for it yet. Until then, keep the daemon API free of anything that only one client or harness could use.
+
+**Context handoff.** A short, editable Markdown note, not a copy of the transcript, which is long, specific to its harness and full of dead ends:
+
+- **From the event log:** the goal and constraints I gave, files and functions changed, key files read, and the repo, branch and commit
+- **From the source agent, or me, and marked as such:** decisions, approaches that failed, and open items. The agent submits them through `sb mcp`. A compaction summary or an Archive entry can also seed them
+
+| Target | How it gets there |
+|---|---|
+| New session | the `SessionStart` hook adds it |
+| Running session | a hook adds it to my next prompt, or the agent fetches it through `sb mcp` |
+| Idle session | typed into its terminal (herdr, tmux) |
+| Anything else | I copy it |
+
+- I can preview and edit a handoff. An agent can fetch only those addressed to it.
+- It is untrusted, because its author may have read a malicious page. It is delivered as quoted reference material and never changes permissions.
+- Secrets are redacted, and there is a warning if the target is on another commit.
+- At most 2,000 tokens, and 10,000 characters for Claude Code, which cuts off hook text there. Anything longer is a file that the agent can read.
 
 ### Tests and formal verification
 

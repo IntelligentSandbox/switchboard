@@ -1,5 +1,5 @@
-//! Claude Code hooks. Behaviour verified in docs/hooks.md.
-use super::{Capabilities, Harness, Item, Message, Source, Tool, Transcript, cap, first_line, fnv, is_memory, str_of};
+//! Claude Code hooks. Behaviour verified in docs/claude-code.md.
+use super::{Answer, Capabilities, Harness, Item, Message, Source, Tool, Transcript, cap, first_line, fnv, is_memory, str_of};
 use crate::event::{Actor, Category, Draft, Kind, ToolAction};
 use serde_json::{Map, Value, json};
 
@@ -7,10 +7,15 @@ use serde_json::{Map, Value, json};
 pub const HOOKS: &[&str] = &[
     "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure",
     "PostToolBatch", "MessageDisplay", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "Interrupt", "InstructionsLoaded",
-    "PostCompact", "SessionEnd",
+    "PostCompact", "Elicitation", "ElicitationResult", "SessionEnd",
 ];
 
 pub struct Claude;
+
+/// Forms have no call id. A server shows one at a time.
+fn form(p: &Value) -> String {
+    format!("form-{}-{}", p["session_id"].as_str().unwrap_or_default(), p["mcp_server_name"].as_str().unwrap_or_default())
+}
 
 impl Harness for Claude {
     fn id(&self) -> &'static str {
@@ -23,6 +28,47 @@ impl Harness for Claude {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities { approve: true, inject_context: true, subagents: true, compaction_summary: true }
+    }
+
+    fn asks<'a>(&self, p: &'a Value) -> Option<&'a str> {
+        let hook = p["hook_event_name"].as_str()?;
+        (hook == "PermissionRequest" || hook == "Elicitation" || hook == "PreToolUse" && p["tool_name"] == "AskUserQuestion").then(|| p["session_id"].as_str())?
+    }
+
+    fn answer(&self, p: &Value, a: &Answer) -> Result<Value, String> {
+        let input = &p["tool_input"];
+        let message = a.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let decision = if !a.allow {
+            // The agent sees this where the command's output would be, so it has to say who is speaking.
+            let what = match p["tool_name"].as_str() {
+                Some("AskUserQuestion") => "The user chose not to answer",
+                Some("ExitPlanMode") => "The user did not approve the plan",
+                _ => "The user denied this",
+            };
+            let message = message.map_or_else(|| format!("{what}. Stop and wait for them to say how to go on."), |m| format!("{what} and said: {m}"));
+            json!({"behavior": "deny", "message": message})
+        } else if p["tool_name"] == "AskUserQuestion" {
+            let mut answers = Map::new();
+            for q in input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str()) {
+                let given = match &a.answers.get(q) {
+                    Some(Value::String(s)) => s.trim().to_owned(),
+                    Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    _ => String::new(),
+                };
+                if given.is_empty() {
+                    return Err(format!("there is no answer to: {q}"));
+                }
+                answers.insert(q.to_owned(), json!(given));
+            }
+            let mut input = input.clone();
+            input["answers"] = json!(answers);
+            json!({"behavior": "allow", "updatedInput": input})
+        } else if p["tool_name"] == "ExitPlanMode" {
+            json!({"behavior": "allow", "updatedInput": input})
+        } else {
+            json!({"behavior": "allow"})
+        };
+        Ok(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
     }
 
     fn normalize(&self, p: &Value) -> Vec<Item> {
@@ -77,6 +123,17 @@ impl Harness for Claude {
                 let mut d = draft(Kind::ApprovalRequested, agent, t.category, t.summary, t.detail);
                 d.action = Some(t.action);
                 vec![Item::Event(d)]
+            }
+            // The form is shown once this hook ends, so it can only be filled in there.
+            "Elicitation" => {
+                let text = p["message"].as_str().unwrap_or("A form");
+                let detail = json!({"questions": [{"question": text, "header": p["mcp_server_name"]}], "in_terminal": true});
+                vec![Item::Event(Draft { tool_call_id: Some(form(p)), ..draft(Kind::QuestionAsked, agent, Category::User, first_line(text), detail) })]
+            }
+            "ElicitationResult" => {
+                let action = p["action"].as_str().unwrap_or("accept");
+                let summary = if action == "accept" { "Filled in the form" } else { "Turned the form down" };
+                vec![Item::Event(Draft { tool_call_id: Some(form(p)), ..draft(Kind::QuestionAnswered, Actor::User, Category::User, summary.into(), json!({"action": action})) })]
             }
             "PostToolUse" if tool == "AskUserQuestion" => {
                 let answers = &p["tool_response"]["answers"];
@@ -417,5 +474,26 @@ mod tests {
             ]
         );
         assert_eq!(got[0].at.as_deref(), Some("2026-01-02T03:04:05Z"));
+    }
+
+    #[test]
+    fn answers_fit_their_request() {
+        let yes = Answer { allow: true, ..Default::default() };
+        let decision = |p: &Value, a: &Answer| Claude.answer(p, a).map(|v| v["hookSpecificOutput"]["decision"].clone());
+        let bash = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert_eq!(decision(&bash, &yes), Ok(json!({"behavior": "allow"})));
+        let no = Answer { message: Some(" Use make ".into()), ..Default::default() };
+        assert_eq!(decision(&bash, &no), Ok(json!({"behavior": "deny", "message": "The user denied this and said: Use make"})));
+
+        let input = json!({"questions": [{"question": "Which?"}, {"question": "How many?", "multiSelect": true}]});
+        let ask = json!({"tool_name": "AskUserQuestion", "tool_input": input});
+        assert!(decision(&ask, &yes).is_err(), "a question is never answered with nothing");
+        let given = json!({"Which?": "my own", "How many?": ["One", "Two"]});
+        let d = decision(&ask, &Answer { answers: given.as_object().unwrap().clone(), ..yes.clone() }).unwrap();
+        assert_eq!(d["updatedInput"]["answers"], json!({"Which?": "my own", "How many?": "One, Two"}));
+        assert_eq!(d["updatedInput"]["questions"], input["questions"]);
+
+        let plan = json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": "1. Do it"}});
+        assert_eq!(decision(&plan, &yes), Ok(json!({"behavior": "allow", "updatedInput": {"plan": "1. Do it"}})));
     }
 }

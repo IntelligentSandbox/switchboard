@@ -22,7 +22,16 @@ for line in sys.stdin:
              "serverInfo": {"name": "probe", "version": "0"}}
     elif method == "tools/list":
         r = {"tools": [{"name": "whoami", "description": "Returns a fixed string. Used for testing.",
+                        "inputSchema": {"type": "object", "properties": {}}},
+                       {"name": "form", "description": "Asks the user for a name in a form.",
                         "inputSchema": {"type": "object", "properties": {}}}]}
+    elif method == "tools/call" and m["params"]["name"] == "form":
+        ask = {"mode": "form", "message": "Please provide your username", "requestedSchema": {
+            "type": "object", "properties": {"username": {"type": "string", "title": "Username"}}, "required": ["username"]}}
+        print(json.dumps({"jsonrpc": "2.0", "id": "ask", "method": "elicitation/create", "params": ask}), flush=True)
+        answer = json.loads(sys.stdin.readline())
+        log({"msg": answer})
+        r = {"content": [{"type": "text", "text": "form answer: " + json.dumps(answer.get("result", answer.get("error")))}]}
     elif method == "tools/call":
         r = {"content": [{"type": "text", "text": "probe-ok"}]}
     else:

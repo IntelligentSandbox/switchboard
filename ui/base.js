@@ -79,7 +79,7 @@ export function icon(name, className = "") {
   svg.setAttribute("class", "icon " + className);
   svg.setAttribute("aria-hidden", "true");
   const p = document.createElementNS(ns, "path");
-  p.setAttribute("d", LOGOS[name] || PATHS[name] || PATHS.dot);
+  p.setAttribute("d", name[0] === "M" ? name : LOGOS[name] || PATHS[name] || PATHS.dot);
   svg.append(p);
   // Redraws replace every icon, so one that spins picks up where the clock says it should be.
   if (name === "spark") svg.style.animationDelay = `-${Date.now() % 5000}ms`;
@@ -261,6 +261,7 @@ export function describe(e) {
 /** What an inbox item asks for, as a short headline. */
 export function headline(item) {
   const e = item.event;
+  if (e.detail.plan_text !== undefined) return "Wants you to approve its plan";
   if (item.kind === "approval") return e.risk.rules[0]?.why || { "Asked to run": "Wants to run a command", "Asked to edit": "Wants to edit a file", "Asked to write": "Wants to write a file", "Asked to delete": "Wants to delete a file" }[describe(e).verb] || "Wants to use " + (e.detail.tool || "a tool");
   if (item.kind === "question") return e.summary;
   if (item.kind === "failure") return "Stopped on an error";

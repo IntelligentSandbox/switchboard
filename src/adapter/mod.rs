@@ -4,14 +4,15 @@ pub mod claude;
 pub mod codex;
 
 use crate::event::{Category, Draft, ToolAction};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 const MAX_TEXT: usize = 16_000;
 
 /// What a harness supports. The UI hides what is missing.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Capabilities {
+    /// A hook can wait for my answer while the terminal's own prompt stays usable.
     pub approve: bool,
     pub inject_context: bool,
     pub subagents: bool,
@@ -88,12 +89,33 @@ pub struct Message {
     pub at: Option<String>,
 }
 
+/// My answer to a request.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub allow: bool,
+    /// Why not, or what to change.
+    pub message: Option<String>,
+    /// By question.
+    #[serde(default)]
+    pub answers: Map<String, Value>,
+    /// Critical requests need this to be allowed.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
 pub trait Harness: Send + Sync {
     fn id(&self) -> &'static str;
     /// What people call it.
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
     fn normalize(&self, payload: &Value) -> Vec<Item>;
+    /// The session that this payload says is about to show a prompt.
+    fn asks<'a>(&self, payload: &'a Value) -> Option<&'a str>;
+    /// What the waiting hook of a request returns to pass my answer on. Or why it does not fit the request.
+    fn answer(&self, _payload: &Value, _answer: &Answer) -> Result<Value, String> {
+        Err("this agent can only be answered in its terminal".into())
+    }
     /// `text` may start or end partway through the conversation. `main` is false for a subagent's transcript.
     fn read_transcript(&self, text: &str, main: bool) -> Transcript;
     /// Where the harness keeps the conversation this payload belongs to.

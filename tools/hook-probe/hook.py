@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M0 probe hook. Records every payload, then acts as $PROBE_DIR/behavior.json says.
 
-behavior.json: {"<Event>": {"sleep": secs, "output": {...}, "exit": code, "only_tool": "Bash"}}
+behavior.json: {"<Event>": {"sleep": secs, "wait_for": file, "output": {...}, "exit": code, "only_tool": "Bash"}}
 """
 import json, os, re, sys, time
 
@@ -20,7 +20,8 @@ def log(phase, **extra):
 # Only names of CLAUDE_* variables are recorded, plus the values of two that hold no secrets.
 log("start", payload=payload,
     env={k: os.environ.get(k) for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR")},
-    env_names=sorted(k for k in os.environ if k.startswith("CLAUDE")))
+    env_names=sorted(k for k in os.environ if k.startswith("CLAUDE")),
+    mux={k: os.environ[k] for k in ("TMUX", "TMUX_PANE", "HERDR_PANE_ID", "HERDR_SOCKET_PATH") if k in os.environ})
 
 if event == "PreToolUse":  # which assistant blocks of this turn are already in the transcript?
     blocks = []
@@ -49,6 +50,12 @@ except FileNotFoundError:
     b = None
 if b and b.get("only_tool") in (None, payload.get("tool_name")):
     time.sleep(b.get("sleep", 0))
+    if "wait_for" in b:  # the probe writes the answer once it has looked at the screen
+        path, end = f"{d}/{b['wait_for']}", time.time() + 60
+        while not os.path.exists(path) and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.05)
+        print(open(path).read() if os.path.exists(path) else "")
     if "output" in b:
         print(json.dumps(b["output"]))
     if b.get("exit"):

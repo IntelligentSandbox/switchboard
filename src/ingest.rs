@@ -48,6 +48,10 @@ pub struct Outcome {
     pub follow: Option<Source>,
     /// The user did something in this session: a prompt, an answer or an interrupt.
     pub user_acted: bool,
+    /// The user sent a prompt.
+    pub prompted: bool,
+    /// The request that this payload is about, if its hook may wait for an answer.
+    pub asked: Option<i64>,
     /// Requests that this payload closed.
     pub resolved: Vec<i64>,
     /// Files to look at, before or after a call that may change them.
@@ -100,8 +104,26 @@ impl Ingest {
                 Item::FollowTranscript(source) => out.follow = Some(source),
             }
         }
+        if payload["hook_event_name"] == "PermissionRequest" && payload["tool_name"] == "AskUserQuestion" {
+            out.asked = self.question(store, &payload)?;
+        }
         tx.commit()?;
         Ok(out)
+    }
+
+    /// The one open question that this payload is about. None if that is not certain, so that an answer can never reach
+    /// another question.
+    fn question(&self, store: &Store, p: &Value) -> Result<Option<i64>> {
+        let mut same = store.open_requests(p["session_id"].as_str())?;
+        same.retain(|r| r.kind == Kind::QuestionAsked && r.agent_id.as_deref() == p["agent_id"].as_str() && r.detail["questions"] == p["tool_input"]["questions"]);
+        Ok(if let [one] = same.as_slice() { Some(one.id) } else { None })
+    }
+
+    /// Records my answer to a request, given in Switchboard.
+    pub fn answered(&self, store: &Store, r: &Event, allow: bool, message: Option<&str>, ts: i64) -> Result<()> {
+        let message = message.map(redact::text);
+        let detail = json!({"decision": if allow { "allowed" } else { "denied" }, "via": "switchboard", "message": message});
+        self.decide(store, ts, r.raw_ref, r, if allow { "allowed" } else { "denied" }, detail)
     }
 
     /// Records what a transcript, or a part of it, adds to the hooks. Reading the same part again changes nothing.
@@ -270,6 +292,15 @@ impl Ingest {
                     Some("refused") => "closed",
                     _ => "allowed",
                 };
+                // I said no here, but the terminal had already said yes.
+                if decision == "allowed" {
+                    let late = "kind = 'approval_resolved' AND session_id = ?1 AND tool_call_id = ?2 AND json_extract(detail, '$.via') = 'switchboard'";
+                    if let Some(no) = store.events(late, &[&session, &d.tool_call_id])?.pop().filter(|e| e.detail["decision"] == "denied")
+                        && let Some(r) = no.ref_id.map(|id| store.event(id)).transpose()?.flatten()
+                    {
+                        self.resolve(store, ts, raw, &r, "allowed", out)?;
+                    }
+                }
                 let hash = d.detail_str("input_hash");
                 for r in store.open_requests(Some(&session))? {
                     let same_call = r.tool_call_id.is_some() && r.tool_call_id == d.tool_call_id;
@@ -318,6 +349,7 @@ impl Ingest {
             _ => {}
         }
         out.user_acted |= d.actor == Actor::User;
+        out.prompted |= d.actor == Actor::User && d.kind == Kind::Prompt;
 
         let parent = match &d.agent_id {
             Some(a) => self.parent_agent(store, &session, a)?,
@@ -340,6 +372,10 @@ impl Ingest {
             crate::trash::take_out(store, &session, ts)?;
         } else if d.kind != Kind::SessionEnd {
             crate::trash::wake(store, &session, ts)?;
+        }
+        // Without exactly one matching call, only the terminal can answer.
+        if d.kind == Kind::ApprovalRequested && d.tool_call_id.is_some() {
+            out.asked = Some(id);
         }
         if critical {
             out.critical.push(id);
@@ -372,6 +408,14 @@ impl Ingest {
     }
 
     fn resolve(&self, store: &Store, ts: i64, raw: i64, r: &Event, decision: &str, out: &mut Outcome) -> Result<()> {
+        // No hook reports the answer itself, so it is read from what happened next.
+        self.decide(store, ts, raw, r, decision, json!({"decision": decision, "inferred": true}))?;
+        out.resolved.push(r.id);
+        out.user_acted |= decision != "closed";
+        Ok(())
+    }
+
+    fn decide(&self, store: &Store, ts: i64, raw: i64, r: &Event, decision: &str, detail: Value) -> Result<()> {
         let question = r.kind == Kind::QuestionAsked;
         let summary = match decision {
             "allowed" => format!("Allowed: {}", r.summary),
@@ -388,8 +432,7 @@ impl Ingest {
             turn_id: r.turn_id.clone(),
             tool_call_id: r.tool_call_id.clone(),
             cwd: r.cwd.clone(),
-            // No hook reports the answer itself, so it is read from what happened next.
-            detail: json!({"decision": decision, "inferred": true}),
+            detail,
             action: None,
         };
         let x = Extra {
@@ -402,8 +445,6 @@ impl Ingest {
             risk: r.risk.clone(),
         };
         store.add_event(&d, &x)?;
-        out.resolved.push(r.id);
-        out.user_acted |= decision != "closed";
         Ok(())
     }
 

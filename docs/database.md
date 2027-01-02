@@ -1,6 +1,6 @@
 # The database
 
-Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 13. The schema itself is in `src/store.rs`.
+Everything Switchboard keeps is in one SQLite file, `~/.switchboard/switchboard.db`, readable only by you. This describes version 14. The schema itself is in `src/store.rs`.
 
 There are two kinds of data: **what the agents did**, which is only ever added, and **what you decided** (names, groups, reviews, settings), which can change.
 
@@ -52,11 +52,11 @@ The main columns of `events`:
 
 | Table | One row is | Worth knowing |
 |---|---|---|
-| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is pinned, hidden or in the Trash | `hidden_at` is when it was hidden, and `shown_until` is how long it stays on the canvas: the largest possible number if it is pinned. Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
+| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is pinned, hidden or in the Trash | `hidden_at` is when it was hidden, and `shown_until` is how long it stays on the canvas: the largest possible number if it is pinned. Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `pane` is its tmux or herdr pane, as JSON. `reviewed` is when you last answered or prompted it from the page. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
 | `projects` | A project: name, description, color, place on the canvas | `kept` marks one that stays while it is empty. `path` is no longer used |
 | `folders` | A folder, and the project that new sessions in it join | One project per folder. A folder without a row has none |
 | `session_groups` | A group inside a project | |
-| `cleared` | An event you reviewed or dismissed | Your last review of a session is the newest row here for one of its `turn_end` events |
+| `cleared` | An event you reviewed or dismissed | Your last review of a session is the newest row here for one of its `turn_end` events, or its `reviewed` if that is later |
 | `opens` | A time you opened a session, and when you next acted in it | Used by "Is it helping?" |
 | `archive` | A saved conversation or note | A separate copy, so it survives erasing the session. `body` is a JSON list of messages |
 | `trash` | One deletion | `key` says what was deleted, such as `group:2`. `auto` marks sessions moved for being inactive |

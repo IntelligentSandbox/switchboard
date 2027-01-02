@@ -6,7 +6,9 @@ use crate::paths::{self, Paths};
 use crate::risk::{Rules, Rulesets};
 use crate::snapshot::{Call, Look, Named, Reads, Tracker};
 use crate::store::Store;
-use crate::{api, archive, attention, changes, trash, views};
+use crate::requests::{self, Requests};
+use crate::terminal::{self, Pane};
+use crate::{adapter, api, archive, attention, changes, trash, views};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,7 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use futures_util::stream::{self, StreamExt};
+use axum::serve::ListenerExt;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::broadcast;
@@ -41,6 +43,9 @@ pub struct App {
     /// To the thread that looks for changed files.
     looks: mpsc::Sender<Job>,
     pub updates: broadcast::Sender<Value>,
+    pub requests: Requests,
+    /// When I last pressed Enter in a terminal on the page, by session.
+    typed: Mutex<HashMap<String, i64>>,
     pub token: String,
     pub port: u16,
     /// Where the user's own rule file would be.
@@ -72,15 +77,35 @@ struct Message {
     kind: String,
     harness: String,
     ts: i64,
+    /// Where the hook ran, if that was in a multiplexer.
+    pane: Option<Value>,
     payload: Value,
+}
+
+/// A message, and the files that its tool call names. The connection is kept if the hook may wait for an answer.
+struct Received {
+    message: Message,
+    named: Named,
+    /// The session, if it is about to show a prompt.
+    asks: Option<String>,
+    conn: Option<UnixStream>,
 }
 
 /// Reads a message, and the files that its tool call names. The agent waits until the connection closes, so these are
 /// the files just before or just after the call.
-async fn receive(conn: &mut UnixStream, home: &std::path::Path, reads: &Reads) -> Result<Option<(Message, Named)>> {
+async fn receive(mut conn: UnixStream, home: &std::path::Path, reads: &Reads, requests: &Requests) -> Result<Option<Received>> {
     let mut buf = vec![];
     // One that never finishes must not hold up the others.
-    tokio::time::timeout(READ_TIMEOUT, conn.take(MAX_MESSAGE).read_to_end(&mut buf)).await??;
+    tokio::time::timeout(READ_TIMEOUT, async {
+        let mut limited = (&mut conn).take(MAX_MESSAGE);
+        // A zero byte or the end of the connection ends a message.
+        while limited.read_buf(&mut buf).await? > 0 && buf.last() != Some(&0) {}
+        std::io::Result::Ok(())
+    })
+    .await??;
+    if buf.last() == Some(&0) {
+        buf.pop();
+    }
     if buf.is_empty() {
         return Ok(None); // someone only asked whether the daemon is running
     }
@@ -88,8 +113,18 @@ async fn receive(conn: &mut UnixStream, home: &std::path::Path, reads: &Reads) -
     if m.v != SCHEMA_VERSION || m.kind != "hook" {
         bail!("unsupported message: version {}, type {}", m.v, m.kind);
     }
+    let all = adapter::all();
+    let harness = all.iter().find(|h| h.id() == m.harness);
+    let asks = harness.and_then(|h| h.asks(&m.payload)).map(str::to_owned);
+    if let Some(session) = &asks {
+        requests.arrived(session);
+    }
+    if let (true, Some(session)) = (m.payload["hook_event_name"] == "PreToolUse", m.payload["session_id"].as_str()) {
+        requests.called(session);
+    }
+    let waits = m.payload["hook_event_name"] == "PermissionRequest" && harness.is_some_and(|h| h.capabilities().approve);
     let named = reads.named(&crate::ingest::named_files(&m.harness, &m.payload, home), m.ts);
-    Ok(Some((m, named)))
+    Ok(Some(Received { message: m, named, asks, conn: waits.then_some(conn) }))
 }
 
 pub fn now() -> i64 {
@@ -143,10 +178,44 @@ impl App {
         Ok(())
     }
 
-    fn message(self: &Arc<Self>, m: Message, named: Named) -> Result<()> {
+    /// The pane of a session that still runs. Each pane belongs to the session that last reported from it.
+    pub fn pane(&self, session: &str) -> Result<Option<Pane>> {
+        let store = self.store();
+        if views::ended(&store, session)? {
+            return Ok(None);
+        }
+        Ok(store.pane(session)?.as_deref().and_then(terminal::parse))
+    }
+
+    pub fn typed(&self, session: &str, ts: i64) {
+        self.typed.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_owned(), ts);
+    }
+
+    fn message(self: &Arc<Self>, received: Received) -> Result<()> {
+        let Received { message: m, named, asks, conn } = received;
         let mut ingest = self.ingest();
         let mut store = self.store();
-        let out = ingest.payload(&mut store, &m.harness, m.ts, m.payload)?;
+        let waits = conn.map(|c| (c, m.payload.clone()));
+        let out = ingest.payload(&mut store, &m.harness, m.ts, m.payload);
+        // Also after an error, or the terminal would stay locked.
+        if let Some(session) = asks.as_ref().or(out.as_ref().ok().and_then(|o| o.session_id.as_ref())) {
+            self.requests.recorded(&store, session, asks.is_some())?;
+        }
+        let out = out?;
+        self.requests.release(&out.resolved);
+        if let Some(session) = &out.session_id {
+            if let Some(pane) = terminal::from_message(m.pane) {
+                store.set_pane(session, &serde_json::to_string(&pane)?)?;
+            }
+            // I sent this prompt from the page.
+            let typed = if out.prompted { self.typed.lock().unwrap_or_else(|e| e.into_inner()).remove(session) } else { None };
+            if let Some(ts) = typed {
+                store.set_session(session, "reviewed", ts)?;
+            }
+            if let (Some(id), Some((conn, payload))) = (out.asked, waits) {
+                requests::hold(self, id, session.clone(), m.harness.clone(), payload, conn);
+            }
+        }
         self.look(out.looks, named);
         if let (Some(session), true) = (&out.session_id, out.user_acted) {
             attention::acted(&store, session, m.ts)?;
@@ -327,6 +396,8 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let port = web.local_addr()?.port();
     let store = Store::open(&paths.db(), paths.secret("host_id")?)?;
     let rules = Rules::load(&paths.rules(), rulesets(&store)?.changes(), &home)?;
+    let requests = Requests::default();
+    requests.load(&store)?;
     let (looks, jobs) = mpsc::channel();
     let app = Arc::new(App {
         store: Mutex::new(store),
@@ -334,6 +405,8 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
         following: Mutex::default(),
         looks,
         updates: broadcast::channel(256).0,
+        requests,
+        typed: Mutex::default(),
         token: paths.secret("token")?,
         port,
         rules_file: paths.rules(),
@@ -385,26 +458,34 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
             }
         }
     });
+    let (send, mut messages) = tokio::sync::mpsc::channel(64);
     let receiver = app.clone();
     tokio::spawn(async move {
-        // Messages arrive at the same time but are handled in order. Otherwise a call could end before it started.
-        let connections = stream::unfold(events, async |events| {
-            loop {
-                match events.accept().await {
-                    Ok((conn, _)) => return Some((conn, events)),
-                    Err(e) => {
-                        eprintln!("sb: socket: {e}");
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+        loop {
+            match events.accept().await {
+                Ok((conn, _)) => {
+                    let (app, seen) = (receiver.clone(), seen.clone());
+                    let reading = tokio::spawn(async move { receive(conn, &app.home, &seen, &app.requests).await });
+                    if send.send(reading).await.is_err() {
+                        return;
                     }
                 }
+                Err(e) => {
+                    eprintln!("sb: socket: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
             }
-        });
-        let read = async |mut conn: UnixStream| receive(&mut conn, &receiver.home, &seen).await;
-        let mut messages = std::pin::pin!(connections.map(read).buffered(64));
-        while let Some(message) = messages.next().await {
+        }
+    });
+    let receiver = app.clone();
+    tokio::spawn(async move {
+        // Each is read as soon as it arrives, because its agent waits for that, and a request locks typing. They are
+        // then handled in order. Otherwise a call could end before it started.
+        while let Some(reading) = messages.recv().await {
+            let Ok(message) = reading.await else { continue };
             let app = receiver.clone();
             let done = tokio::task::spawn_blocking(move || match message? {
-                Some((m, named)) => app.message(m, named),
+                Some(received) => app.message(received),
                 None => Ok(()),
             });
             if let Ok(Err(e)) = done.await {
@@ -416,7 +497,8 @@ async fn serve(paths: &Paths, port: u16, home: PathBuf) -> Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     // Open UI streams never end on their own, so stop without waiting for them.
     tokio::select! {
-        r = axum::serve(web, api::router(app)) => r?,
+        // Keys and their echo are tiny packets, which must not wait for more.
+        r = axum::serve(web.tap_io(|s| drop(s.set_nodelay(true))), api::router(app)) => r?,
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
     }

@@ -1,7 +1,7 @@
-"""Gaps found during M0: approvals from concurrent subagents, and questions the agent asks."""
+"""Approvals from concurrent subagents, and questions the agent asks."""
 import sys
-from q1_q2 import pr
-from q3_to_q7 import tui_case
+from approvals import pr
+from scenarios import tui_case
 from probe import *
 
 def sub_approvals():

@@ -1,6 +1,6 @@
 """Q3 ask per mode; Q4 subagent links; Q5 text before a call; Q7 MCP caller; approval edge cases."""
 import sys
-from q1_q2 import ASK, pr, shows
+from approvals import ASK, pr, shows
 from probe import *
 
 ASK_OUT = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",

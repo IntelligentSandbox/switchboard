@@ -14,7 +14,7 @@ const DAY: i64 = 86_400_000;
 const INBOX_DAYS: i64 = 14;
 /// A session with no events for this long no longer counts as working.
 const QUIET_AFTER: i64 = 2 * 3_600_000;
-/// In the terminal, text can reach us after the tool call it introduces (docs/hooks.md, question 5).
+/// In the terminal, text can reach us after the tool call it introduces (docs/claude-code.md, question 5).
 const TEXT_LAG: i64 = 2_000;
 const CARD_LINES: usize = 5;
 
@@ -178,14 +178,17 @@ pub fn goal(store: &Store, session: &str) -> Result<Option<Event>> {
     Ok(store.events("id = (SELECT id FROM events WHERE session_id = ? AND kind = 'prompt' AND actor = 'user' ORDER BY ts, id LIMIT 1)", &[&session])?.pop())
 }
 
-/// An event without its large fields. `keep_message` keeps the agent's closing message.
-pub fn light(e: &Event, keep_message: bool) -> Value {
+/// An event without its large fields. `inbox` keeps what is needed to decide: the agent's closing message, and
+/// everything that a request would do.
+pub fn light(e: &Event, inbox: bool) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or_default();
     if let Some(d) = v["detail"].as_object_mut() {
-        for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
-            d.shift_remove(k);
+        if !inbox || e.kind != Kind::ApprovalRequested {
+            for k in ["output", "old", "new", "summary", "input", "plan_text", "text"] {
+                d.shift_remove(k);
+            }
         }
-        if !keep_message {
+        if !inbox {
             d.shift_remove("message");
         }
     }
@@ -427,12 +430,16 @@ pub struct Card {
     pub failures: Lines,
     /// Failures whose exact command later succeeded.
     pub fixed: usize,
-    pub yours: Lines,
+    pub compactions: Lines,
+    /// Whether I prompted or answered it since. Its reply may be only words, which the numbers do not show.
+    pub acted: bool,
     pub actions: usize,
     /// Actions by category.
     pub counts: HashMap<&'static str, usize>,
     pub needs: Vec<InboxItem>,
     pub status: &'static str,
+    /// What the main agent said at the end of its latest turn.
+    pub last_message: Option<String>,
     /// The recording starts partway through the session.
     pub incomplete: bool,
     /// Its entry in the archive, if saved.
@@ -471,10 +478,10 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
     failures.extend(new.iter().filter(|e| e.kind == Kind::TurnEnd && e.detail_str("outcome") == Some("failed")).map(|e| line(e, &e.summary)));
 
     let prompts: Vec<&Event> = events.iter().filter(|e| e.kind == Kind::Prompt && e.actor == Actor::User).collect();
-    let yours = new
+    let compactions = new
         .iter()
-        .filter(|e| e.actor == Actor::User)
-        .map(|e| line(e, &if e.kind == Kind::QuestionAnswered { format!("Answered: {}", e.summary) } else { e.summary.clone() }))
+        .filter(|e| e.kind == Kind::ContextCompacted)
+        .map(|e| line(e, if e.detail_str("trigger") == Some("manual") { "Compacted by you" } else { "Compacted automatically" }))
         .collect();
 
     // A card shows its needs whatever the focus is.
@@ -502,11 +509,13 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         files: Lines::latest(files),
         failures: Lines::latest(failures),
         fixed: fixed.len(),
-        yours: Lines::latest(yours),
+        compactions: Lines::latest(compactions),
+        acted: new.iter().any(|e| e.actor == Actor::User),
         actions: counts.values().sum(),
         counts,
         needs,
         status,
+        last_message: events.iter().rev().find(|e| e.kind == Kind::TurnEnd).and_then(|e| e.detail_str("message")).map(str::to_owned),
         incomplete: incomplete(&events),
         archived: archive::of_session(store, session)?,
     }))
@@ -533,7 +542,11 @@ pub fn user_state(store: &Store, session: &str) -> Result<Mine> {
 /// When the user last marked this session's work as reviewed.
 fn last_reviewed(store: &Store, session: &str) -> Result<Option<i64>> {
     let mut q = store.db.prepare_cached("SELECT MAX(c.ts) FROM cleared c JOIN events e ON e.id = c.event_id WHERE e.session_id = ? AND e.kind = 'turn_end'")?;
-    Ok(q.query_row([session], |r| r.get(0))?)
+    let marked: Option<i64> = q.query_row([session], |r| r.get(0))?;
+    // Answering it counts too.
+    let mut q = store.db.prepare_cached("SELECT reviewed FROM sessions WHERE session_id = ?")?;
+    let replied: Option<i64> = q.query_row([session], |r| r.get(0)).optional()?.flatten();
+    Ok(marked.max(replied))
 }
 
 fn relative(path: &str, cwd: Option<&str>) -> String {
@@ -925,7 +938,7 @@ pub mod tests {
         let id = session(&store);
         let c = card(&store, &id, 1_100_000).unwrap().unwrap();
         assert!(c.goal.unwrap().text.contains("red or blue"));
-        assert_eq!(c.yours.shown.last().unwrap().text, "Answered: Red");
+        assert!(c.acted && c.compactions.shown.is_empty());
         assert!(!c.incomplete);
         // Dismissing a question is not a review.
         let clear = |kind: &str| store.exec("INSERT INTO cleared SELECT id, 9000000 FROM events WHERE kind = ?", &[&kind]).unwrap();
@@ -936,8 +949,21 @@ pub mod tests {
         let c = card(&store, &id, 9_100_000).unwrap().unwrap();
         assert_eq!(c.last_reviewed, Some(9_000_000));
         assert_eq!(timeline(&store, &id, &Filter::default()).unwrap().last_reviewed, Some(9_000_000));
-        assert!(c.yours.shown.is_empty() && c.actions == 0);
+        assert!(!c.acted && c.actions == 0);
         assert!(c.goal.is_some(), "the goal stays");
+    }
+
+    #[test]
+    fn card_counts_compactions_since_the_review() {
+        for (name, text) in [("compact_manual", "Compacted by you"), ("compact_auto", "Compacted automatically")] {
+            let (store, events, _) = replay(name);
+            let id = session(&store);
+            let compacted = events.iter().find(|e| e.kind == Kind::ContextCompacted).unwrap();
+            let c = card(&store, &id, compacted.ts + 1).unwrap().unwrap();
+            assert_eq!(c.compactions.shown.iter().map(|l| (l.text.as_str(), l.events[0])).collect::<Vec<_>>(), [(text, compacted.id)], "{name}");
+            store.set_session(&id, "reviewed", compacted.ts).unwrap();
+            assert!(card(&store, &id, compacted.ts + 1).unwrap().unwrap().compactions.shown.is_empty(), "{name}");
+        }
     }
 
     #[test]

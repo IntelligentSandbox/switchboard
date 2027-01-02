@@ -1,8 +1,8 @@
-# Claude Code hooks: M0 findings
+# Claude Code hooks: findings
 
-What Switchboard can rely on, tested against **Claude Code 2.1.358** on macOS (2026-12-29).
+What Switchboard can rely on, tested against **Claude Code 2.1.358** on macOS (2026-12-29 for M0, 2027-01-01 for M4).
 
-**Verdict: remote approval is viable.** No timeout, crash or disagreement we tested resulted in an allow, so the read-only fallback in the spec is not needed.
+**Verdict: remote approval is viable.** No timeout, crash or disagreement we tested resulted in an allow, so Switchboard can answer requests.
 
 Payloads: `tests/fixtures/claude-code/2.1.358/`, one file per scenario, each line `{"ms": <since first event>, "payload": <hook stdin>}`. Paths and usernames are replaced.
 
@@ -82,7 +82,35 @@ Yes to both; `trigger` is `manual` or `auto`. The text inside `compact_summary` 
 
 That closing note says recent messages are kept verbatim after the summary, and the summary was written without seeing them. The "Reconstructed state" view should say so.
 
-## Also useful for M1
+## Answering from Switchboard (M4)
+
+The `PermissionRequest` hook waits, and prints `hookSpecificOutput.decision`:
+
+| Request | What to return | Result |
+|---|---|---|
+| Bash, edits, MCP tools | `allow`, or `deny` with `message` | The agent reads the message where the tool's output would be, so it must say that it comes from the user. Without that, Haiku took it for broken output |
+| `AskUserQuestion` | `allow` with `updatedInput`: the input plus `answers`, from question to answer | Own words work. Several choices are joined with `, `. `deny` with a message works too |
+| `ExitPlanMode` | `allow` with `updatedInput`: the input unchanged | The mode becomes `default`, so edits still ask. `deny` with a message sends the plan back |
+| A form from an MCP server (`Elicitation`) | Nothing, at once | The terminal hides the form while the hook waits, so forms are answered there |
+
+**Typing while a prompt opens.** The prompt is on screen 149 to 222 ms after its hook starts (8 runs), but it takes keys much sooner: an Enter from just before the hook accepted it within about 10 ms. So locking when `PermissionRequest` arrives is too late. `PreToolUse` comes 8 to 24 ms earlier (153 requests), and Claude Code waits for it. Switchboard therefore holds keys for 150 ms from `PreToolUse`, and drops them if a request follows. With Enter pressed again and again:
+
+| Enter every | Locked at the request | Keys also held from `PreToolUse` |
+|---|---|---|
+| 33 ms, as fast as a held key repeats | 5 of 14 prompts accepted | 0 of 26 |
+| 27 ms | not tried | 0 of 24 |
+
+An earlier run of the first case had 0 of 23, so this depends on timing. An Enter less than 25 ms after another is dropped as well: at 10 ms, before both changes, 3 of 10 were accepted.
+
+What remains: a request that comes more than 150 ms after `PreToolUse`, for example because another of your `PreToolUse` hooks is slow, is only locked when it arrives.
+
+Claude Code also holds its prompt back while there is unsent text in its input box.
+
+**A gap:** the docs say that no `PermissionRequest` fires when a sandboxed command asks for network access. Typing is not paused for that prompt.
+
+**The pane:** hooks inherit `TMUX`, `TMUX_PANE`, `HERDR_PANE_ID` and `HERDR_SOCKET_PATH`, which is how a session's terminal is found.
+
+## Also useful
 
 - **Questions:** `AskUserQuestion` fires `PreToolUse` and `PermissionRequest` with the full question and options; `PostToolUse` has the answer. Classify it as a question, not an approval.
 - **Denied calls** have no `PostToolUse`. The denial text is in `PostToolBatch`.
@@ -93,8 +121,8 @@ That closing note says recent messages are kept verbatim after the summary, and 
 ## Not tested
 
 - Linux, or any other Claude Code version.
-- Approvals for MCP tools and file edits. Only Bash and `AskUserQuestion` prompts were captured.
-- Shim overhead. That is an M1 criterion.
+- The network prompt described above. It is from the docs.
+- Forms were tried with one simple form only.
 
 ## Re-running
 
@@ -104,5 +132,6 @@ The probe scripts are in `tools/hook-probe/`. Use them to check a new Claude Cod
     python3 -m venv /tmp/probe && /tmp/probe/bin/pip install pyte
     export PROBE_ROOT=$(mktemp -d)
     cd tools/hook-probe
-    /tmp/probe/bin/python q1_q2.py q1_hook_allows      # case names are listed in each script
-    /tmp/probe/bin/python q6_q8.py compact:manual SessionStart:haiku:1
+    /tmp/probe/bin/python approvals.py q1_hook_allows      # case names are listed in each script
+    /tmp/probe/bin/python context.py compact:manual SessionStart:haiku:1
+    /tmp/probe/bin/python answers.py                   # answers, and when the prompt appears

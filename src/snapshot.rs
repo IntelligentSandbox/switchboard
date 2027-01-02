@@ -508,9 +508,10 @@ pub mod tests {
             fs::create_dir_all(self.root.join(name).parent().unwrap()).unwrap();
             fs::write(self.root.join(name), text).unwrap();
         }
-        /// Files get a time of modification before the next call, as they would in real use.
+        /// Files get a time of modification clearly before or after a call, as they would in real use. On Linux that
+        /// time can be several milliseconds behind the clock.
         fn wait(&self) {
-            std::thread::sleep(Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(12));
         }
         pub fn call(&mut self, id: &str, files: &[&str], command: bool) -> Call {
             self.n += 1;
@@ -696,6 +697,7 @@ pub mod tests {
             let c = Call { scratch: Some(scratch.clone()), ..r.call(id, &[], true) };
             let named = r.t.reads.named(&c.files, c.ts);
             r.t.start(c, named);
+            r.wait();
             if id == "1" {
                 fs::write(scratch.join("plot.svg"), "x").unwrap();
                 fs::write(scratch.join("node_modules/y.js"), "x").unwrap();
