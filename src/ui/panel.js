@@ -238,7 +238,7 @@ async function timeline(id, query) {
   });
   return [
     h("div", { className: "filters" }, h("div", { className: "seg", role: "group", "aria-label": "Show" }, presets.map(([v, label, hint]) => h("button", { title: hint, "aria-pressed": String((params.get("preset") || "") === v), onclick: () => set("preset", v) }, label))),
-      h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List, grouped by prompt"], ["line", "Line, drawn along time"]].map(([v, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === v), onclick: () => setLayout(v) }, icon(v)))),
+      h("div", { className: "seg layout", role: "group", "aria-label": "Layout" }, [["list", "List, grouped by prompt"], ["line", "Line, drawn along time"]].map(([v, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === v), onclick: () => setLayout(v) }, icon(v)))),
       foldAll("all", layout === "list" ? keys : [], flat.map((r) => "e" + r.event.id), context.refresh),
       h("button", { className: "icon-btn" + (extra ? " on" : ""), "aria-expanded": String(open.has("filters")), title: "More filters", "aria-label": "More filters", onclick: () => { open.has("filters") ? open.delete("filters") : open.add("filters"); context.refresh(); } }, icon("filter"), extra || null)),
     open.has("filters") && h("div", { className: "filters more" }, pick("category", "Any category", CATEGORIES.map((c) => [c, c])), pick("actor", "Anyone", [["user", "me"], ["agent", "agent"], ["subagent", "subagents"], ["system", "system"]]),
@@ -432,7 +432,7 @@ export async function render({ session: id, place, view, query }, refresh) {
         close()),
       h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true), !c.trashed && keeping(id, c.show)),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
-      long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
+      long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [["Latest ask", c.latest_ask?.text], ["Initial prompt", goal]].map(([title, text]) => text && [h("h4", {}, title), h("div", { className: "quote" }, words(text))])),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("changes", "Changes", "pencil", "What it changed, by file and function, and why"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),
     h("div", { className: "scroll" }, c.trashed && h("div", { className: "notice" }, icon("trash"), h("span", {}, "This session is in the Trash."), h("button", { onclick: () => context.restore(id) }, "Restore")), body));
   trim();

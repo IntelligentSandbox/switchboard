@@ -45,7 +45,7 @@ export async function tree(id, files, at, draw) {
   const key = (path) => `d${id}${path}`;
   const leads = (path) => at && (at === path || at.startsWith(path + "::"));
   // By square root, or one large change would leave only dots for the others. The exact numbers stand beside it.
-  const bar = (d) => h("span", { className: "bar", "aria-hidden": "true" }, d && ["added", "removed"].map((k) => d[k] > 0 && h("i", { className: k, style: { width: `${(d[k] / lines(d)) * Math.sqrt(lines(d) / most) * 100}%` } })));
+  const bar = (d) => h("span", { className: "delta", "aria-hidden": "true" }, d && ["added", "removed"].map((k) => d[k] > 0 && h("i", { className: k, style: { width: `${(d[k] / lines(d)) * Math.sqrt(lines(d) / most) * 100}%` } })));
   const quiet = (ico, name, note) => h("span", { className: "leaf quiet" }, icon(ico), h("span", { className: "grow" }, name), note && h("span", { className: "small" }, note));
 
   function leaf({ name, file }) {

@@ -133,7 +133,7 @@ export async function changes(context, id, query, c) {
   const scope = (label, on, q, hint) => h("button", { title: hint, "aria-pressed": String(on), onclick: () => location.replace(sessionUrl(id, "changes", q)) }, label);
   const only = call && v.calls[0]?.event;
   const arrange = (to) => { localStorage.setItem("changes", (layout = to)); context.refresh(); };
-  const views = v.files.length > 0 && h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List of files"], ["tree", "The project's folders, and where the changes are"]].map(([to, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === to), onclick: () => arrange(to) }, icon(to))));
+  const views = v.files.length > 0 && h("div", { className: "seg layout", role: "group", "aria-label": "Layout" }, [["list", "List of files"], ["tree", "The project's folders, and where the changes are"]].map(([to, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === to), onclick: () => arrange(to) }, icon(to))));
   const draw = { sign, size, card: (f) => card(context, id, v, f, at, true),
     flagged: (f) => f.all_flags.length > 0 && h("span", { className: "mini ask", title: [...new Set(f.all_flags.map((x) => FLAGS[x.flag]?.[0]))].filter(Boolean).join(", ") }, icon("alert")) };
   return [
