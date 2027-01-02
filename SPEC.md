@@ -26,15 +26,14 @@ Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180
 | M3: semantic changes | Done. Not tested with real Codex |
 | M4: respond | Done. Tried with real Claude Code sessions in tmux and herdr, not yet in daily use. Codex is answered in its terminal |
 | M5: multiple machines | Not started |
-| M6: context handoff | Not started |
-| M7: desktop app | Not started |
+| M6: desktop app | Not started |
 | First public release | Not started |
 
 Described below but not built: labels, and filters by function. Not tested: real task lists in the reconstructed state.
 
 ## Working on this
 
-- Do not start a milestone or the public release until I ask. After each milestone, stop, so that I can use it for real work first. The public release comes after M7.
+- Do not start a milestone or the public release until I ask. After each milestone, stop, so that I can use it for real work first. The public release comes after M6.
 - Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
 - Ask before adding a service, a queue or a second database.
 - Test adapters by replaying recorded payloads (`tests/fixtures/`).
@@ -53,7 +52,7 @@ Described below but not built: labels, and filters by function. Not tested: real
     harness hook -> `sb hook` shim -> local daemon -> SQLite -> local web UI
                                           |
                                           +-> terminal adapters (M4, optional): herdr, tmux
-                                          +-> `sb mcp` (M6): lets agents fetch handoffs
+                                          +-> SSH links (M5): the daemons on my other machines
 
 One Rust binary, `sb`, holds all of it.
 
@@ -225,50 +224,57 @@ Replaces the map with every terminal at once, laid out like a terminal multiplex
 
 ## M5: multiple machines
 
-Hooks run where the agent runs, so every machine that runs agents needs `sb`. A multiplexer carries terminals between machines; Switchboard carries events.
+See and answer the agents on all my machines from one page, and see when an agent on one machine starts an agent on another.
 
-    laptop:  sb daemon (hub) + web UI  <--SSH--  workstation: sb daemon + herdr/tmux
-                                       <--SSH--  VPS:         sb daemon + herdr/tmux
+    laptop: sb daemon (hub) + web UI  --SSH-->  workstation: sb daemon + herdr/tmux
+                                      --SSH-->  VPS:         sb daemon + herdr/tmux
 
-- One daemon is the hub; the others forward events to it. All traffic goes over SSH. Nothing listens on a public port.
-- Replies and approvals route back to the daemon on the agent's host, which talks to that host's own multiplexer. The hub never drives a remote multiplexer directly.
-- Hosts spool events while offline and resume by sequence number. Meanwhile, show their last state as stale and disable actions on it. Their agents keep running and fall back to their own prompts.
-- Until then, view a remote machine by forwarding its UI port over SSH, one tab per machine.
+**What herdr gives us** (checked with 0.9.5). It connects machines over SSH and keeps a server on each.
 
-*Done when:* agents on two machines appear in one inbox, I can answer either, and dropping the network loses no events and approves nothing.
-
-## M6: context handoff
-
-Save what one agent learned and give it to another, across harnesses and machines.
-
-**Approach:** a structured handoff, not a transcript copy. Transcripts are harness-specific, large, and carry dead ends. A handoff is short, editable Markdown:
-
-- goal, and constraints I gave
-- decisions made, and approaches that failed
-- files and functions changed, key files read
-- open items
-- repo, branch, commit SHA, and links to the source events
-
-Files, functions, commit and my prompts come straight from the event log. Decisions, failed approaches and open items come from the source agent, which submits a draft through `sb mcp` when I ask it to, or from me. Mark those as agent-written. A compaction summary or an Archive entry can also seed one.
-
-**Delivery.** Only the idle-session case needs a terminal adapter:
-
-| Target | Method |
+| Need | From herdr? |
 |---|---|
-| New session | `SessionStart` hook adds the handoff |
-| Running session | added by hook when I send my next prompt, or the agent fetches it through `sb mcp` |
-| Idle session, no typing | terminal adapter sends a prompt (herdr, tmux) |
-| Anything else | copy to clipboard |
+| Which machines I have, and how to reach them | Yes: `herdr machine list --json` |
+| Starting an agent on another machine | Yes: `herdr --machine <name> agent start` |
+| Prompts, tool calls, approvals and changes | No. Only hooks report these, so each machine needs `sb` |
+| A live terminal from another machine | No. `--machine` refuses terminal streams |
 
-**Rules:**
-- I preview and edit every handoff, and choose its recipient. Agents cannot push to each other, and `sb mcp` serves only handoffs addressed to the calling session.
-- Treat the contents as untrusted: one agent may have read a malicious page. Deliver it as quoted reference material and never let it change permissions.
-- Redact secrets. Warn if the target's commit differs from the handoff's.
-- Default budget 2,000 tokens. Claude Code caps hook-added context at 10,000 characters, so enforce that too. Longer material is a file the agent can read.
+So herdr says where the machines are, and Switchboard has its own link to each. With only tmux, I add a machine by its SSH name.
 
-*Done when:* a Claude Code session's handoff starts a Codex session that continues the task without re-reading everything, with no multiplexer installed.
+**The link:**
+- The hub, where I open the page, starts `ssh <machine> sb link` and talks to that machine's daemon through it. Nothing listens on a port, and my SSH config and keys are used as they are. Switchboard never asks for or stores a password.
+- I choose which machines to connect. Switchboard never installs itself on one. If `sb` is missing or too old there, it shows the command to run.
+- **Events:** every daemon already keeps its own. The hub asks for those after the last one it has, so nothing is lost while the link is down, and there is no separate queue.
+- **Terminals, and files for the Changes tab,** are fetched over the link only when I look at them.
+- **Answers and keys** go to the daemon where the agent runs. It applies the same checks as today, including the typing lock, so a slow network cannot approve anything.
+- **Link down:** its sessions show their last state as stale, and actions on them are disabled. The agents keep running and use their own prompts.
+- **Trust goes one way:** a machine can only report its own sessions and receive my answers. It cannot see or control other machines.
+- Projects, names and reviews are kept on the hub. A folder is then a machine and a path, so one project can span machines.
 
-## M7: desktop app
+**On the map:**
+- Each card shows its machine, once there is more than one.
+- **An agent started by another agent** has its own card, joined by a line to the one that started it, also across machines. It joins that agent's project if its own folder has none.
+- The line is drawn only when it is certain. The first agent's `herdr agent start` names a machine and a pane, and the new session reports that same pane. If a script hid the command, or the agent was started another way, such as `ssh <machine> claude`, the card appears without a line.
+
+**Machines panel.** A button at the top right of the map, which opens a panel the way the queue's does at the top left, and stays in place. It shows how many machines are connected, and if one has a problem. The panel lists each machine, this one included:
+- its name, and whether it is connected, reconnecting, offline (since when), waiting for an SSH login, or missing `sb`
+- its multiplexers, such as herdr or tmux, and how many agents run there
+- expanded: its running sessions, each with its harness, status and project. Clicking one opens it
+- **Hide from map:** takes the machine's sessions off the map, out of the queue and out of Chaos mode until I show it again. It stays in the panel, faded. Its critical approvals still reach the queue
+
+**Order,** each step usable by itself:
+1. Linux support, tested, since most remote machines run it
+2. the link, and sessions from all machines on one map and in one queue
+3. the Machines panel
+4. answers and terminals over the link
+5. lines between agents
+
+Until then, view a remote machine by forwarding its UI port over SSH, one tab per machine.
+
+To settle when this starts: whose changes to the risk rules apply on a remote machine, and how the same repository on two machines ends up in one project.
+
+*Done when:* agents on a Mac and a Linux machine appear on one map and in one queue, and I can answer both and type to both. Dropping the network loses no events and approves nothing. An agent that starts another through herdr on the other machine is joined to it by a line.
+
+## M6: desktop app
 
 Tauri shell around the same UI, for tray status and native notifications. Tauri over Electron: the backend is already Rust and the download is smaller. Trade-off: it uses each OS's own webview, so test the UI on each.
 
@@ -296,18 +302,36 @@ Tauri shell around the same UI, for tray status and native notifications. Tauri 
 
 I tell one agent what I want. It manages projects and other agents through Switchboard, and I watch it happen on the map.
 
-- **MCP server and API:** let any harness see what I see and act on it, such as making and arranging projects, starting agents, and giving them work. This grows out of `sb mcp` and the daemon API.
-- **Chat:** perhaps a button at the bottom right of the map, like the queue's at the top left, that opens a panel where I talk to the orchestrator.
+- **MCP server and API:** let any harness see what I see and act on it, such as making and arranging projects, starting agents, and giving them work. This is `sb mcp`, on top of the daemon API.
+- **Context handoff:** save what one agent learned and give it to another, across harnesses and machines (see below).
+- **Chat:** perhaps a button at the bottom right of the map, like those of the queue and the machines, that opens a panel where I talk to the orchestrator.
 - **Personal assistants,** such as Muse or Instinct, could connect the same way.
 
 Switchboard stays the place where this is shown and controlled. The agent that does the thinking is always an outside one.
 
 Starting points, to settle when this is planned:
 - What an orchestrator does is recorded and shown as its doing, not mine. Today a prompt it sends would look like my own.
-- It is off until I allow it, for each agent. The rules for approvals still hold, so it cannot approve anything for me.
-- Open: how Switchboard starts an agent without owning a terminal, and how an assistant in the cloud connects when nothing listens on a public port.
+- It is off until I allow it, for each agent. Until then agents cannot send each other anything through Switchboard. The rules for approvals still hold, so it cannot approve anything for me.
+- Starting an agent can go through herdr, which already does it on any connected machine. Open: how to do it without herdr, and how an assistant in the cloud connects when nothing listens on a public port.
 
-Build nothing for it yet. Until then, keep the daemon API and `sb mcp` free of anything that only one client or harness could use.
+Build nothing for it yet. Until then, keep the daemon API free of anything that only one client or harness could use.
+
+**Context handoff.** A short, editable Markdown note, not a copy of the transcript, which is long, specific to its harness and full of dead ends:
+
+- **From the event log:** the goal and constraints I gave, files and functions changed, key files read, and the repo, branch and commit
+- **From the source agent, or me, and marked as such:** decisions, approaches that failed, and open items. The agent submits them through `sb mcp`. A compaction summary or an Archive entry can also seed them
+
+| Target | How it gets there |
+|---|---|
+| New session | the `SessionStart` hook adds it |
+| Running session | a hook adds it to my next prompt, or the agent fetches it through `sb mcp` |
+| Idle session | typed into its terminal (herdr, tmux) |
+| Anything else | I copy it |
+
+- I can preview and edit a handoff. An agent can fetch only those addressed to it.
+- It is untrusted, because its author may have read a malicious page. It is delivered as quoted reference material and never changes permissions.
+- Secrets are redacted, and there is a warning if the target is on another commit.
+- At most 2,000 tokens, and 10,000 characters for Claude Code, which cuts off hook text there. Anything longer is a file that the agent can read.
 
 ### Tests and formal verification
 
