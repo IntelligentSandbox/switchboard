@@ -60,6 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
         .route("/sessions/{id}/timeline", get(timeline))
         .route("/sessions/{id}/changes", get(what_changed))
+        .route("/sessions/{id}/files", get(files))
         .route("/blobs/{hash}", get(blob))
         .route("/sessions/{id}/open", post(open))
         .route("/sessions/{id}/note", post(note))
@@ -99,6 +100,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/drag.js", get(|| async { file(JS, ui!("drag.js")) }))
         .route("/theme.js", get(|| async { file(JS, ui!("theme.js")) }))
         .route("/markdown.js", get(|| async { file(JS, ui!("markdown.js")) }))
+        .route("/tree.js", get(|| async { file(JS, ui!("tree.js")) }))
         .route("/changes.js", get(|| async { file(JS, ui!("changes.js")) }))
         .route("/line.js", get(|| async { file(JS, ui!("line.js")) }))
         .route("/style.css", get(|| async { file("text/css; charset=utf-8", ui!("style.css")) }))
@@ -182,6 +184,15 @@ async fn what_changed(State(a): Ctx, Path(id): Path<String>, Query(c): Query<Cha
     let found = tokio::task::spawn_blocking(move || {
         let found = changes::load(&a.store(), &id, c.since, c.call)?;
         anyhow::Ok(changes::show(found))
+    });
+    found.await?.map(Json).map_err(Into::into)
+}
+
+/// Every file of the worktrees that the session changed something in.
+async fn files(State(a): Ctx, Path(id): Path<String>) -> Reply {
+    let found = tokio::task::spawn_blocking(move || {
+        let roots = changes::roots(&a.store(), &id)?;
+        anyhow::Ok(changes::listings(roots))
     });
     found.await?.map(Json).map_err(Into::into)
 }

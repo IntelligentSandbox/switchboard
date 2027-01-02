@@ -245,7 +245,7 @@ const room = () => {
 };
 /** The map's width once the panels beside it have finished moving, so that the map can move along with them. */
 function widthAtRest() {
-  const moving = document.getAnimations().filter((a) => a instanceof CSSTransition && a.effect.target.matches("#panel, #queue"));
+  const moving = document.getAnimations().filter((a) => a instanceof CSSTransition && a.effect.target.matches("#panel, #queue, #side"));
   const times = moving.map((a) => a.currentTime);
   for (const a of moving) a.currentTime = a.effect.getComputedTiming().endTime - 0.01;
   const width = root.clientWidth;

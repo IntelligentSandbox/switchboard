@@ -49,8 +49,8 @@ The daemon does not start by itself after a reboot yet, so run `make start` agai
 - **Queue:** the box at the top left of the map counts everything waiting for you. Press it to see it all in a panel beside the map, in place of **Next up**.
 - **Session panel:** click a card to see what it needs and what changed since you last reviewed it, meaning since you last pressed **Mark reviewed**. Just looking does not count.
   - **Pin, Default, Hide,** at the top: whether it stays on the canvas. *Default* shows it until it is closed or inactive for a day. *Pin* keeps it there, marked with a pin, and out of the Trash. *Hide* takes it off until something new happens in it. **Show all**, beside the zoom buttons, lists everything.
-  - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you.
-  - **Changes:** the functions and types that changed, and for each, the line-by-line difference, the calls that changed it and what you had asked for. Click a call to see it in the timeline, and go back the same way. Files the agent saved outside the project, such as plots, can be previewed or downloaded. Rust changes worth a second look are flagged: a public signature, new `unsafe` or `unwrap`, a removed test, a new dependency. Other languages show lines only.
+  - **Timeline:** every prompt, stated reason and action, down to the raw payload. Show it as a list, or as a line along time where subagents branch off and orange marks time spent waiting for you. The list marks where the context was compacted, and one button expands or collapses all of it.
+  - **Changes:** the functions and types that changed, and for each, the line-by-line difference, the calls that changed it and what you had asked for. Click a call to see it in the timeline, and go back the same way. Show them as a list of files, or as the project's folders with a bar for the size of each change. Files the agent saved outside the project, such as plots, can be previewed or downloaded. Rust changes worth a second look are flagged: a public signature, new `unsafe` or `unwrap`, a removed test, a new dependency. Other languages show lines only.
   - **State:** what the agent is probably working from, including compaction summaries and instructions they may have dropped.
 - **Project and group panels:** click a name to rename it, describe it (the description shows on hover), or see every folder its sessions were started in.
 - **Colors:** press the drop in a project's, group's or session's panel and pick a color to tint it on the map and in the sidebar. The drop shows the current color. Red, orange and yellow are not offered, because they mark what needs you.
@@ -67,7 +67,7 @@ Hover over anything unfamiliar for an explanation.
 |---|---|
 | ![The queue on the left, and the panel of a session that has a question on the right](docs/images/session.png) | ![A session's timeline drawn as a line](docs/images/timeline.png) |
 
-![The Changes tab: a function whose public signature changed, its difference, and the two calls and the prompt behind it](docs/images/changes.png)
+![The Changes tab as the project's folders: a file is open at a function whose public signature changed, with its difference, and the calls and the prompt behind it](docs/images/changes.png)
 
 **Arranging:** a new session joins the project that its folder belongs to. If no project has that folder, the session goes to **Unsorted**, below your projects in the sidebar. Drag it into a project, and later sessions from that folder go there too. For example, once a session from `~/code/shop` is in "Shop", every new session you start in `~/code/shop` joins "Shop". A project can have several folders, but a folder has only one project. To get a new project for each new folder instead, turn on **Make projects for new folders** in Settings.
 
@@ -86,7 +86,7 @@ Press `+` beside **Projects** in the sidebar to make an empty project, which sta
 
 **Deleting:** hover over a project, group or session on the map and press the trash button, or use the one in its panel. It leaves the map but keeps running: deleting does not touch the agent's own session. It comes back by itself if you prompt it again, and critical approvals always show. The Trash and the Archive are separate, so a saved copy survives deleting.
 
-Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map. Click empty space on the map to close the open panels. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
+Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` timeline, `Esc` back, `0` fit the map, `e` edit the map, `s` collapse the sidebar to its icons. Click empty space on the map to close the open panels. Drag or scroll to move, and hold `Cmd` or `Ctrl` while scrolling to zoom.
 
 **Interruptions:** notifications for critical approvals start off. Turn them on in Settings; they need a Switchboard tab open. Everything else waits for a break: when you finish an item, or every 25 minutes.
 

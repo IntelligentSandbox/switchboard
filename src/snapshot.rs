@@ -430,6 +430,21 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
+/// Every file of a worktree by name, without ignored ones. None if it is not one, or if git takes too long.
+pub fn listing(root: &Path) -> Option<BTreeSet<String>> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let names = |args: &[&str]| -> Option<BTreeSet<String>> {
+        let out = git(root, &[&["ls-files", "-z"], args].concat())?;
+        Some(out.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect())
+    };
+    let gone = names(&["--deleted"])?;
+    let mut all = names(&["--cached", "--others", "--exclude-standard"])?;
+    all.retain(|n| !gone.contains(n));
+    Some(all)
+}
+
 /// Files in a scratch directory that were written since then. Build output and packages are skipped.
 fn written_since(dir: &Path, ts: i64) -> Vec<PathBuf> {
     const SKIP: [&str; 4] = ["target", "node_modules", "__pycache__", "venv"];
@@ -539,6 +554,17 @@ pub mod tests {
         r.write("b.txt", "not named\n");
         assert_eq!(r.end("1"), ["a.txt: mine > theirs", "n.txt: - > x"]);
         assert!(r.t.end("s", "1", Named::default(), now(), true).is_none());
+    }
+
+    #[test]
+    fn a_listing_has_what_is_there_and_not_ignored() {
+        let r = Repo::new();
+        r.write("src/new file.rs", "x");
+        r.write("ignored/x", "x");
+        fs::remove_file(r.root.join("b.txt")).unwrap();
+        let names: Vec<String> = listing(&r.root).unwrap().into_iter().collect();
+        assert_eq!(names, [".gitignore", "a.txt", "src/new file.rs"]);
+        assert!(listing(&r.root.join("src")).is_none());
     }
 
     #[test]

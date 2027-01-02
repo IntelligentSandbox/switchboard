@@ -1,5 +1,6 @@
 // The Changes tab: what a session changed, by file and function, and the calls and prompts behind each.
-import { api, auth, brief, clock, count, describe, fold, h, icon, open, sessionUrl } from "./base.js";
+import { api, auth, brief, clock, count, describe, fold, foldAll, h, icon, open, sessionUrl } from "./base.js";
+import { tree } from "./tree.js";
 
 const enc = encodeURIComponent;
 
@@ -91,16 +92,21 @@ function part(id, v, file, p, at) {
     () => [diff(p.diff), behind(id, v, file, p.by)]));
 }
 
-function card(context, id, v, f, at) {
+let arrived = null; // the place in the address that was already unfolded
+let layout = localStorage.getItem("changes") === "tree" ? "tree" : "list";
+
+/** A file's changes. Without its name `inTree`, where it opens below it. */
+function card(context, id, v, f, at, inTree) {
   const key = `f${id}${f.path}`;
+  const parts = f.entities.map((p) => `c${id}${address(f, p)}`);
   const rust = f.entities.length > 0;
   const here = at === f.path;
   const lines = () => [diff(f.expired ? null : f.diff), !rust && behind(id, v, f, [...f.by].reverse())];
   if (here && !rust && !open.has("-" + key)) open.add(key);
   const note = (text) => h("p", { className: "dim small note" }, text);
   const kept = f.binary || f.withheld;
-  return h("section", { className: "changed-file" + (here ? " here" : "") },
-    h("header", {}, sign(f.status), h("h3", { title: f.path }, h("code", {}, f.name)), h("span", { className: "tail" }, flagChips(f.flags, true), !kept && !f.expired && size(f.diff), f.binary && f.after && download(context, f.path, f.after))),
+  return h("section", { className: "changed-file" + (here && !inTree ? " here" : "") },
+    h("header", {}, inTree ? h("span", { className: "dim small" }, f.name) : [sign(f.status), h("h3", { title: f.path }, h("code", {}, f.name))], h("span", { className: "tail" }, flagChips(f.flags, true), !inTree && !kept && !f.expired && size(f.diff), f.binary && f.after && download(context, f.path, f.after), parts.length > 1 && foldAll("all in this file", parts, [key], context.refresh))),
     f.unsure && note(`Possibly not all from this session: ${f.unsure}.`),
     f.gap && note("Something else also changed this file in between, such as you or another session. That is included here."),
     f.withheld && note(`Its contents were not saved, because ${f.withheld}.`),
@@ -119,16 +125,24 @@ export async function changes(context, id, query, c) {
   // Everything is the default when nothing was reviewed yet, or when a link leads to one thing in particular.
   const all = !c.last_reviewed || params.has("all") || !!at;
   const v = await api(`/sessions/${enc(id)}/changes?${new URLSearchParams(call ? { call } : { since: all ? 0 : c.last_reviewed })}`);
+  // A link leads to its place even if that was folded before, but only once, so that it can be folded again.
+  if (at && at !== arrived) for (const k of [...open]) if (k.startsWith("-") && k.slice(2).startsWith(id) && at.startsWith(k.slice(2 + id.length))) open.delete(k);
+  arrived = at;
   const parts = v.files.reduce((n, f) => n + f.entities.filter((e) => e.kind !== "other").length, 0);
   const flagged = v.files.flatMap((f) => f.all_flags.map((flag) => ({ f, flag, part: f.entities.find((e) => e.flags.some((x) => x.flag === flag.flag && x.name === flag.name)) })));
   const scope = (label, on, q, hint) => h("button", { title: hint, "aria-pressed": String(on), onclick: () => location.replace(sessionUrl(id, "changes", q)) }, label);
   const only = call && v.calls[0]?.event;
+  const arrange = (to) => { localStorage.setItem("changes", (layout = to)); context.refresh(); };
+  const views = v.files.length > 0 && h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List of files"], ["tree", "The project's folders, and where the changes are"]].map(([to, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === to), onclick: () => arrange(to) }, icon(to))));
+  const draw = { sign, size, card: (f) => card(context, id, v, f, at, true),
+    flagged: (f) => f.all_flags.length > 0 && h("span", { className: "mini ask", title: [...new Set(f.all_flags.map((x) => FLAGS[x.flag]?.[0]))].filter(Boolean).join(", ") }, icon("alert")) };
   return [
     only ? h("div", { className: "notice" }, icon("pencil"), h("span", {}, "Showing what one call changed: ", h("a", { href: sessionUrl(id, "timeline", { focus: only.id }) }, describe(only).verb, " ", brief(describe(only).text, 60))), h("button", { onclick: () => { location.hash = sessionUrl(id, "changes", { all: 1 }); } }, "Show all"))
-      : c.last_reviewed && h("div", { className: "filters" }, h("div", { className: "seg", role: "group", "aria-label": "Show" }, scope("Since you last reviewed", !all, {}, "Compared with the files as they were when you last pressed Mark reviewed"), scope("Whole session", all, { all: 1 }, "Compared with the files as they were before the session first changed them"))),
+      : null,
+    (views || (c.last_reviewed && !only)) && h("div", { className: "filters" }, c.last_reviewed && !only && h("div", { className: "seg", role: "group", "aria-label": "Show" }, scope("Since you last reviewed", !all, {}, "Compared with the files as they were when you last pressed Mark reviewed"), scope("Whole session", all, { all: 1 }, "Compared with the files as they were before the session first changed them")), views),
     !call && flagged.length > 0 && h("section", { className: "second-look" }, h("h2", {}, "Worth a second look"), h("ul", {}, flagged.slice(0, 12).map(({ f, flag, part }) => h("li", {}, h("a", { href: partUrl(id, f, part, call ? { call } : {}) }, flagChips([flag]), flag.name && h("code", {}, flag.name), h("span", { className: "dim small" }, base(f.name)))))), flagged.length > 12 && h("p", { className: "dim small" }, `and ${flagged.length - 12} more below`)),
     !call && v.files.length > 0 && h("p", { className: "dim small", title: "Only the result counts. What was changed and then changed back is left out" }, [count(v.files.length, "file"), parts > 0 && (parts === 1 ? "1 function or type" : `${parts} functions and types`)].filter(Boolean).join(", ")),
-    v.files.map((f) => card(context, id, v, f, at)),
+    layout === "tree" && v.files.length > 0 ? await tree(id, v.files, at, draw) : v.files.map((f) => card(context, id, v, f, at)),
     v.more > 0 && h("p", { className: "dim small" }, `${count(v.more, "more file")} changed by a call that changed very many.`),
     v.saved.length > 0 && h("section", { className: "saved" }, h("h2", {}, "Saved files", h("span", { className: "dim small" }, "written outside the project, and kept here for 30 days")), h("ul", {}, v.saved.map((s) => {
       const e = v.calls[s.call]?.event;

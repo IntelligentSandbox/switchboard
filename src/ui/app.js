@@ -209,6 +209,17 @@ async function setNotify(key, on) {
   set({ [key]: on });
 }
 
+const slim = () => document.documentElement.classList.contains("slim"); // only icons, see theme.js
+const NARROW = matchMedia("(max-width: 900px)");
+NARROW.addEventListener("change", () => box && draw(true)); // icons say their name on hover
+
+async function collapse(on) {
+  on ? localStorage.setItem("sidebar", "slim") : localStorage.removeItem("sidebar");
+  window.applySidebar();
+  await draw(true);
+  reveal(route());
+}
+
 const ORDER = ["critical", "ask", "bad", "done", "busy", "calm"];
 
 const folded = new Set(JSON.parse(localStorage.getItem("folded") || "[]")); // what is closed in the sidebar: sections, projects and groups
@@ -234,7 +245,7 @@ function treeRow(key, list, r, kids) {
   const row = h("div", { className: `side-row ${kind}${away ? " dim" : ""}${inFront().includes(key) ? " focused" : ""}`, "data-key": key, "data-tint": one ? one.color : colorOf(key) },
     !one && h("button", { className: "twist", "aria-expanded": String(!shut), title: shut ? "Show what is inside" : "Hide what is inside", "aria-label": `${shut ? "Open" : "Close"} ${text}`, onclick: () => fold(key) }, icon("chevron")),
     h("button", { className: "side-item", onclick: visit, "aria-current": here ? "page" : null },
-      h("i", { className: "tile tiny " + mark.tone, title: mark.hint }, icon(mark.icon)),
+      h("i", { className: "tile tiny " + mark.tone, title: slim() ? `${text}\n${mark.hint}` : mark.hint }, icon(mark.icon)),
       h("span", { className: "two", title: one ? sessionTip(one, text) : description(key) }, h("span", {}, text), sub && h("small", { className: "dim" }, sub)), one && agentMark(one), !one && h("span", { className: "dim n", title: count(list.length, "session") }, list.length)),
     h("div", { className: "side-tools" },
       kind === "project" && list.length > 0 && h("button", { className: "icon-btn", title: "New group in this project", "aria-label": `New group in ${text}`, onclick: () => { panel.pick(key); visit(); } }, icon("plus")),
@@ -305,7 +316,7 @@ function sidebar(r) {
   const focused = [...$("side").querySelectorAll("a, button")].indexOf(document.activeElement);
   const groups = (list) => [...Map.groupBy(list.filter((n) => n.group), (n) => keysOf(n).group)].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
   const here = "#/" + (r.session || r.place ? "" : r.parts[0] || "");
-  const item = (href, ico, label, hint, badge) => h("a", { className: "side-item", href, title: hint, "aria-current": href === here ? "page" : null }, icon(ico), h("span", {}, label), badge > 0 && h("b", { title: `${count(badge, "session")} waiting for you` }, badge));
+  const item = (href, ico, label, hint, badge) => h("a", { className: "side-item", href, title: slim() ? `${label}\n${hint}` : hint, "aria-label": label, "aria-current": href === here ? "page" : null }, icon(ico), h("span", {}, label), badge > 0 && h("b", { title: `${count(badge, "session")} waiting for you` }, badge));
   const left = Math.max(0, a.break_minutes - Math.floor((Date.now() - a.working_since) / 60_000));
   $("side").replaceChildren(...[
     h("div", { className: "brand" }, h("span", { className: "logo" }, icon("agents")), h("span", {}, "Switchboard")),
@@ -324,6 +335,8 @@ function sidebar(r) {
       icon("mute"), h("span", {}, box.muted ? "Muted" : "Mute all"), box.muted && box.held > 0 && h("small", { className: "dim" }, `${box.held} held`)),
     item("#/rules", "shield", "Rules", "What counts as risky, and how much"),
     item("#/settings", "gear", "Settings", "Notifications, breaks, focus, saving and deleting sessions"),
+    // Last, so that it stays in one place. In a narrow window there is no room for more than icons.
+    !NARROW.matches && h("button", { className: "side-item", "aria-expanded": String(!slim()), "aria-label": "Sidebar", title: slim() ? "Expand the sidebar (s)" : "Show only icons, to leave more room for the map (s)", onclick: () => collapse(!slim()) }, icon("sidebar"), h("span", {}, "Collapse")),
   ].flat(Infinity).filter(Boolean));
   if (scroll) $("side").querySelector(".projects").scrollTop = scroll;
   if (focused >= 0) $("side").querySelectorAll("a, button")[focused]?.focus({ preventScroll: true });
@@ -507,6 +520,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "Escape" && canvas.isEditing()) arrange(false);
   else if (e.key === "Escape" && queueOpen) openQueue(false);
   else if (e.key === "q" && onMap(r) && areas.length) openQueue(!queueOpen);
+  else if (e.key === "s" && !NARROW.matches) collapse(!slim());
   else if (e.key === "t" && r.session) go(sessionUrl(r.session, r.view === "timeline" ? "" : "timeline"));
   else if (e.key === "Enter" && !r.session && mine && !e.target.matches("a, button, summary")) go(sessionUrl(mine.event.session_id));
   else if (e.key === "n" && !r.session && mine && box.items.length > 1) { skipped++; next(r); queue(r); $("queue").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" }); }

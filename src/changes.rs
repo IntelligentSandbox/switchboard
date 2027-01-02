@@ -2,7 +2,7 @@
 use crate::event::{Actor, Category, Draft, Event, Kind, Risk};
 use crate::redact;
 use crate::rust::{self, Flag};
-use crate::snapshot::{Change, Content, Place};
+use crate::snapshot::{self, Change, Content, Place};
 use crate::store::{Extra, Store};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -12,7 +12,8 @@ use sem_core::parser::{differ::compute_semantic_diff, plugins::create_default_re
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// How long the versions of files are kept. The list of what changed stays with its event.
@@ -20,6 +21,8 @@ const KEEP: i64 = 30 * 86_400_000;
 /// Lines of one diff. The rest is counted.
 const MAX_LINES: usize = 400;
 const CONTEXT: usize = 3;
+/// Files of a project to list around the changed ones. Past that, only the changed ones are shown.
+const MAX_LISTED: usize = 20_000;
 
 /// One file that one call changed, as stored with its event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +84,13 @@ impl Part {
     fn new(entity: Entity, text: [(String, usize); 2]) -> Self {
         let [a, b] = &text;
         Part { diff: lines(&a.0, &b.0, a.1, b.1), entity, text }
+    }
+}
+
+impl File {
+    /// The worktree it is in. None if it is outside the one the agent worked in.
+    fn root(&self) -> Option<&str> {
+        self.path.strip_suffix(&self.name)?.strip_suffix('/').filter(|r| !r.is_empty())
     }
 }
 
@@ -385,6 +395,21 @@ pub fn show(found: Found) -> Value {
     json!({"files": files, "calls": found.calls, "saved": found.saved, "more": found.more})
 }
 
+/// The worktrees a session changed files in.
+pub fn roots(store: &Store, session: &str) -> Result<BTreeSet<String>> {
+    let events = store.events("session_id = ?1 AND kind = 'code_changed'", &[&session])?;
+    Ok(events.iter().flat_map(files_of).filter_map(|f| f.root().map(str::to_owned)).collect())
+}
+
+/// The files that are in them now, by name. Reads the disk, so it is done without holding the store.
+pub fn listings(roots: BTreeSet<String>) -> Value {
+    roots.into_iter().map(|root| {
+        let files = snapshot::listing(Path::new(&root));
+        let count = files.as_ref().map(BTreeSet::len);
+        json!({"root": root, "count": count, "files": files.filter(|f| f.len() <= MAX_LISTED)})
+    }).collect()
+}
+
 fn net(n: &Net) -> Value {
     let f = &n.last;
     let version = |h: &Option<String>, t: &Option<String>| h.clone().zip(t.clone());
@@ -428,7 +453,7 @@ fn net(n: &Net) -> Value {
         v
     }).collect();
     json!({
-        "path": f.path, "name": f.name, "status": n.status, "binary": f.binary, "withheld": f.withheld,
+        "path": f.path, "name": f.name, "root": f.root(), "status": n.status, "binary": f.binary, "withheld": f.withheld,
         "before": n.before, "after": f.after, "broken": d.broken, "gap": n.gap,
         "expired": n.text.is_none() && !f.binary && f.withheld.is_none(),
         "unsure": n.by.iter().find_map(|(_, f)| f.unsure.clone()),

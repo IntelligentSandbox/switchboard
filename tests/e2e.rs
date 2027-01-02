@@ -561,6 +561,10 @@ fn changed_functions_lead_to_their_call_and_prompt() {
     assert_eq!((&test["flags"][0]["flag"], prompt(&test["by"][0])), (&json!("test_removed"), json!("run the tool")));
     assert!(v["files"].as_array().unwrap().iter().any(|f| f["name"] == "made.txt" && f["status"] == "added"));
 
+    let root = repo.canonicalize().unwrap();
+    assert_eq!(lib["root"], json!(root));
+    assert_eq!(d.get("/api/v1/sessions/s/files"), json!([{"root": root, "count": 2, "files": ["made.txt", "src/lib.rs"]}]));
+
     // And back: the command in the timeline says what it changed, and can be found by the function's name.
     let t = d.get("/api/v1/sessions/s/timeline?q=works&preset=changes");
     let rows: Vec<&Value> = t["turns"].as_array().unwrap().iter().flat_map(|t| t["rows"].as_array().unwrap()).collect();

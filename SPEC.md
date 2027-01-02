@@ -23,7 +23,7 @@ Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180
 | M0: spike | Done. Remote approval is viable (`docs/hooks.md`) |
 | M1: read-only, Claude Code | Done. Both success tests held in real use |
 | M2: read-only, Codex | Built. Tested mostly against a scripted stand-in for the model, and not in daily use (`docs/codex.md`) |
-| M3: semantic changes | **Built, waiting for my review.** Not tested with real Codex |
+| M3: semantic changes | Done. Not tested with real Codex |
 | First public release | Not started |
 | M4: respond | Not started |
 | M5: multiple machines | Not started |
@@ -34,7 +34,7 @@ Described below but not built: labels, and filters by function. Not tested: real
 
 ## Working on this
 
-- Do not start the public release or M4 until I have reviewed M3. After each milestone, stop, so that I can use it for real work first.
+- Do not start the public release or M4 until I ask. After each milestone, stop, so that I can use it for real work first.
 - Before each milestone, compare at least two approaches briefly and pick the simplest correct one.
 - Ask before adding a service, a queue or a second database.
 - Test adapters by replaying recorded payloads (`tests/fixtures/`).
@@ -155,6 +155,7 @@ Deterministic rules, and no LLM scoring. Every flag shows the rule that fired.
 ### Changes
 
 - From a changed function I can get to the calls and prompts behind it, and back. The view shows the net result, so what was changed and then changed back is left out.
+- Two layouts of the same changes: a list of files, and the project's folders. The folders also show what did not change, faintly, from `git ls-files`. Above 20,000 files, or without git, they show only the changed files.
 - `sem-core` finds and compares functions. Do not write an AST differ or draw raw ASTs. Rust has functions and flags; other languages have a line diff.
 - **Attribution:** the daemon compares files before and after each call, in the same way for every agent. An edit tool names its files; for a shell command, `git status` says what moved. The shim waits up to 50 ms for this, so that "before" and "after" are exact.
 - When it is unclear which call changed a file, say so instead of guessing. Recommend one worktree per agent.
@@ -222,7 +223,21 @@ In the session panel, the **Now** tab gets a chat below the re-entry card, so I 
 
 This changes the shim: for requests, it waits for my answer instead of returning at once, and its hook needs a longer timeout than today's 5 seconds. If the daemon is down or the time runs out, it returns nothing and the terminal prompt stays open.
 
-**To answer before building it.** M0 already showed that allowing and denying a command works this way:
+### Chaos mode
+
+Replaces the map with every chat at once, laid out like a terminal multiplexer. For when I want to work with many agents side by side. Built last in M4, from the same chat as in the session panel.
+
+- **Switching:** click the Switchboard logo at the top of the sidebar. It turns into a Lorenz attractor with the logo's colors inverted, and clicking that brings back the map and the normal logo. Hovering over either one shows the other, as a preview of what a click does. It stays in the same place, also when the sidebar is collapsed, and has a tooltip and works from the keyboard.
+- **Tabs:** one per project, and one for Unsorted. Each shows its most urgent status and how many sessions wait for me.
+- **Panes:** in a tab, one pane per session that is on the map, tiled, with a group's sessions next to each other. Each has the name, the status, the conversation and a text box. One pane can fill the tab and go back.
+- **Look:** dense, monospaced and made for the keyboard: keys to change tab and pane, and to enlarge one.
+- **Not a terminal:** panes show the chat from the event log, never a terminal screen. So it works with every multiplexer, and Switchboard still does not own a PTY.
+- **Same rules:** approvals and messages work exactly as in the session panel. Each message goes to one session, never to several. Keys act only on the pane that has focus, and an approval needs a deliberate press, so that one that appears while I type is never accepted.
+- **Attention:** the map stays the default, and the mode is remembered until I switch back. Focus and **Mute all** still hold sessions back. Changing tabs counts as switching projects. Seeing a pane does not count as reviewing it, but replying does.
+
+### To answer before building M4
+
+M0 already showed that allowing and denying a command works this way:
 1. Can a `PermissionRequest` hook answer `AskUserQuestion` and `ExitPlanMode` while the terminal prompt stays usable? The docs say it can return the answers; also try my own text, several options, and sending a plan back.
 2. Does an MCP form (`Elicitation` hook) appear in the terminal while the hook waits? If not, waiting would block the terminal, so leave forms to the terminal.
 3. Do approvals for file edits and MCP tools behave like those for commands?
@@ -231,7 +246,7 @@ This changes the shim: for requests, it waits for my answer instead of returning
 6. Is a message sent while the agent is working queued, or does it interrupt?
 7. Can a permission prompt open between the last check and the send, and take the text as its answer? If that cannot be ruled out, only allow sending when the agent has finished its turn.
 
-*Done when:* tests cover timeout, double answer, stale approval, daemon crash and a chat message sent as a permission prompt opens, and none of them results in an allow. Every kind of request in the table can be answered from the chat, or clearly points to the terminal. A chat message reaches the right session once, or I am told that it did not.
+*Done when:* tests cover timeout, double answer, stale approval, daemon crash and a chat message sent as a permission prompt opens, and none of them results in an allow. Every kind of request in the table can be answered from the chat, or clearly points to the terminal. A chat message reaches the right session once, or I am told that it did not. In Chaos mode, I can reach and answer every session on the map without leaving it.
 
 ## M5: multiple machines
 

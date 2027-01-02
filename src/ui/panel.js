@@ -1,5 +1,5 @@
 // The side panel: one session as a card first, with the timeline and the agent's state behind tabs.
-import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
+import { DID, agentMark, ago, api, brief, clock, colorOf, count, describe, description, duration, focusButton, fold, foldAll, folders, h, headline, icon, inside, keysOf, kept, kindOf, known, label, name, open, placeUrl, renameButton, renameIn, renamed, sessionTip, sessionUrl, since, size, statusOf } from "./base.js";
 import { changedBy, changes as diffs, flagChips, partName, partUrl } from "./changes.js";
 import { drawLine } from "./line.js";
 import { formatting, words } from "./markdown.js";
@@ -127,7 +127,7 @@ function details(id, v, changed = []) {
   const message = (title, text) => text && (formatting() ? [h("h4", {}, title), h("div", { className: "words" }, words(text))] : show(title, text));
   return h("div", { className: "detail" },
     e.tool_call_id && e.kind !== "question_asked" && [stated(intent, e.id), meter(e.risk), rules(e.risk)],
-    show("Command", d.command), !d.command && show(d.paths ? "Files" : "File", d.paths?.join("\n") || d.path), message("Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
+    show("Command", d.command), !d.command && show(d.paths ? "Files" : "File", d.paths?.join("\n") || d.path), message(e.kind === "context_compacted" ? "Summary" : "Text", d.text || d.message || d.summary || d.plan_text), show("Input", d.input), options(d.questions),
     changedBy(id, changed),
     d.old != null && !changed.length && [show("Before", d.old, "del"), show("After", d.new, "add")],
     show("Error", out.error), show("Output", out.output),
@@ -138,7 +138,6 @@ function details(id, v, changed = []) {
 
 function step(id, r, focus) {
   if (r.type === "reads") {
-    if (focus && r.rows.some((x) => x.event.id === focus)) open.add("g" + r.rows[0].event.id);
     return h("li", { className: "step group" }, h("span", { className: "mark" }, icon("eye")), fold("g" + r.rows[0].event.id, h("span", {}, r.label[0].toUpperCase() + r.label.slice(1)), () => h("ol", { className: "steps" }, r.rows.map((x) => step(id, x, focus)))));
   }
   const e = r.event;
@@ -154,14 +153,18 @@ function step(id, r, focus) {
   const code = (r.changed || []).filter((c) => c.kind === "code_changed");
   const flags = code.flatMap((c) => c.files.flatMap((f) => f.flags));
   const touched = code.reduce((n, c) => n + c.files.length + (c.more || 0), 0);
+  const compacted = e.kind === "context_compacted";
   const risky = (e.kind === "tool_start" || e.kind === "approval_requested") && (e.risk.level === "high" || e.risk.level === "critical");
-  return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}`, "data-ts": e.ts },
+  return h("li", { className: `step${k.mine ? " mine" : ""}${outcome ? " bad" : ""}${here ? " here" : ""}${compacted ? " compacted" : ""}`, "data-ts": e.ts },
     h("span", { className: "mark" }, icon(k.icon)),
-    h("button", { className: "line", "aria-expanded": String(isOpen), onclick: toggle }, h("span", { className: "verb" }, e.agent_id && !e.kind.startsWith("subagent") && h("span", { className: "dim" }, "Subagent · "), verb), " ", k.text && h(k.code ? "code" : "span", { className: "obj" }, k.text)),
+    h("button", { className: "line", title: compacted && COMPACTED, "aria-expanded": String(isOpen), onclick: toggle }, h("span", { className: "verb" }, e.agent_id && !e.kind.startsWith("subagent") && h("span", { className: "dim" }, "Subagent · "), verb), " ", k.text && h(k.code ? "code" : "span", { className: "obj" }, k.text)),
     h("span", { className: "tail" }, flags.length > 0 && (flags.length === 1 ? flagChips(flags) : h("span", { className: "chip ask", title: "Open it to see what deserves a second look" }, icon("alert"), count(flags.length, "flag"))), touched > 0 && e.detail.command != null && h("span", { className: "dim small", title: "Files this command changed" }, count(touched, "file")), risky && h("span", { className: "chip " + (e.risk.level === "critical" ? "critical" : "bad") }, icon("shield"), e.risk.level === "critical" ? "Critical" : "High"), outcome && h("span", { className: "chip bad" }, icon("x"), outcome), h("time", {}, clock(e.ts))),
     isOpen && (raws.has(e.id) ? details(id, raws.get(e.id), r.changed) : h("p", { className: "dim small" }, "Loading…")));
 }
 
+const COMPACTED = "From here on, the agent works from a summary of everything above, not from the conversation itself";
+
+let arrived = null; // the event in the address that was already unfolded
 let layout = localStorage.getItem("timeline") === "line" ? "line" : "list";
 function setLayout(v) {
   localStorage.setItem("timeline", (layout = v));
@@ -192,7 +195,11 @@ async function timeline(id, query) {
   for (const [k, v] of [...params]) if (!v) params.delete(k);
   const t = await api(`/sessions/${enc(id)}/timeline?${params}`);
   const flat = t.turns.flatMap((u) => u.rows.flatMap((r) => (r.type === "reads" ? r.rows : [r])));
-  if (focus) { const r = flat.find((r) => r.event.id === focus || r.end?.id === focus); if (r && !open.has("-e" + r.event.id)) open.add("e" + r.event.id); }
+  // Unfold what leads to the event in the address, but only once, so that it can be folded again.
+  const arriving = focus && (arrived !== focus || shown !== id + "timeline");
+  const reveal = (key) => { open.add(key); open.delete("-" + key); };
+  arrived = focus;
+  if (arriving) { const r = flat.find((r) => r.event.id === focus || r.end?.id === focus); if (r) reveal("e" + r.event.id); }
   // Results can arrive after a row was opened, so refetch any that had none.
   await Promise.all(flat.filter((r) => open.has("e" + r.event.id) && (!raws.has(r.event.id) || (r.end && !raws.get(r.event.id).related.length))).map(async (r) => raws.set(r.event.id, await api(`/events/${r.event.id}`))));
 
@@ -207,6 +214,7 @@ async function timeline(id, query) {
 
   let divided = !t.last_reviewed;
   const last = t.turns.length - 1;
+  const keys = []; // what "Expand all" opens: the prompts, and the reads grouped under them
   const turns = t.turns.map((u, i) => {
     const rows = u.rows;
     const key = `t${id}${u.turn_id || i}`;
@@ -214,7 +222,10 @@ async function timeline(id, query) {
     const first = rows[0].type === "reads" ? rows[0].rows[0].event : rows[0].event;
     const prompt = first.kind === "prompt" ? first : null;
     const fresh = t.last_reviewed && rows.some((r) => (r.type === "reads" ? r.rows[0].event.ts : r.event.ts) > t.last_reviewed);
-    if (focus && rows.some(has)) { open.add(key); open.delete("-" + key); }
+    const groups = rows.filter((r) => r.type === "reads").map((r) => ["g" + r.rows[0].event.id, r]);
+    keys.push(key, ...groups.map(([k]) => k));
+    if (arriving && rows.some(has)) for (const k of [key, ...groups.filter(([, r]) => has(r)).map(([k]) => k)]) reveal(k);
+    const squeezed = rows.filter((r) => r.event?.kind === "context_compacted");
     const body = () => h("ol", { className: "steps" }, rows.filter((r) => !waiting(r)).filter((r) => filtered || r.event !== prompt || (prompt?.detail.text || "").length > 90 || r.event?.id === focus).flatMap((r) => {
       const ts = r.type === "reads" ? r.rows[0].event.ts : r.event.ts;
       const line = !divided && ts > t.last_reviewed && ((divided = true), h("li", { className: "divider" }, "New since you last reviewed"));
@@ -222,12 +233,13 @@ async function timeline(id, query) {
     }));
     const n = rows.reduce((s, r) => s + (r.type === "reads" ? r.rows.length : r.type === "action" ? 1 : 0), 0);
     const failed = rows.filter((r) => r.end?.kind === "tool_error").length;
-    return h("div", { className: "turnbox" + (fresh ? " fresh" : "") }, fold(key, h("span", { className: "turn-head" }, h("span", { className: "obj" }, prompt ? brief(prompt.detail.text || prompt.summary, 100) : i ? "Continued" : "Session start"),
-      h("span", { className: "tail" }, failed > 0 && h("span", { className: "chip bad" }, icon("x"), failed), n > 0 && h("span", { className: "dim small" }, count(n, "action")), h("time", {}, clock(u.ts)))), body, i === last || fresh || filtered));
+    return h("div", { className: "turnbox" + (fresh ? " fresh" : "") }, fold(key, h("span", { className: "turn-head" }, h("span", { className: "obj" }, prompt ? brief(prompt.detail.text || prompt.summary, 100) : squeezed.length ? `Context compacted ${describe(squeezed[0].event).text}` : i ? "Continued" : "Session start"),
+      h("span", { className: "tail" }, squeezed.length > 0 && h("span", { className: "chip squeezed", title: "The agent's conversation was replaced with a summary during this" }, icon("layers"), squeezed.length > 1 ? `Compacted ${squeezed.length}×` : "Compacted"), failed > 0 && h("span", { className: "chip bad" }, icon("x"), failed), n > 0 && h("span", { className: "dim small" }, count(n, "action")), h("time", {}, clock(u.ts)))), body, i === last || fresh || filtered));
   });
   return [
     h("div", { className: "filters" }, h("div", { className: "seg", role: "group", "aria-label": "Show" }, presets.map(([v, label, hint]) => h("button", { title: hint, "aria-pressed": String((params.get("preset") || "") === v), onclick: () => set("preset", v) }, label))),
       h("div", { className: "seg", role: "group", "aria-label": "Layout" }, [["list", "List, grouped by prompt"], ["line", "Line, drawn along time"]].map(([v, hint]) => h("button", { title: hint, "aria-label": hint, "aria-pressed": String(layout === v), onclick: () => setLayout(v) }, icon(v)))),
+      foldAll("all", layout === "list" ? keys : [], flat.map((r) => "e" + r.event.id), context.refresh),
       h("button", { className: "icon-btn" + (extra ? " on" : ""), "aria-expanded": String(open.has("filters")), title: "More filters", "aria-label": "More filters", onclick: () => { open.has("filters") ? open.delete("filters") : open.add("filters"); context.refresh(); } }, icon("filter"), extra || null)),
     open.has("filters") && h("div", { className: "filters more" }, pick("category", "Any category", CATEGORIES.map((c) => [c, c])), pick("actor", "Anyone", [["user", "me"], ["agent", "agent"], ["subagent", "subagents"], ["system", "system"]]),
       pick("risk", "Any risk", [["normal", "normal and up"], ["high", "high and up"], ["critical", "critical"]]), t.last_reviewed && pick("since", "Any time", [[t.last_reviewed, "since I last reviewed"]]),

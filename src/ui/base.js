@@ -44,6 +44,10 @@ const PATHS = {
   target: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
+  sidebar: "M4 5h16v14H4zM9.500 5v14",
+  tree: "M4 4h6v4H4zM14 10h6v4h-6zM14 17h6v4h-6zM7 8v11h7M7 12h7",
+  unfold: "M7 9l5-5 5 5M7 15l5 5 5-5",
+  refold: "M7 4l5 5 5-5M7 20l5-5 5 5",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   chevron: "M9 6l6 6-6 6",
   pin: "M9 4h6l-1 6 3.500 3.500H6.500L10 10zM12 13.500V20",
@@ -286,7 +290,29 @@ export function fold(key, summary, body, startOpen = false) {
     if (el.open === open.has(key)) return;
     if (el.open) { open.add(key); open.delete("-" + key); el.append(...[body()].flat(Infinity).filter(Boolean)); }
     else { open.delete(key); open.add("-" + key); while (el.childNodes.length > 1) el.lastChild.remove(); }
+    for (const b of document.querySelectorAll(".fold-all")) b.follow();
   });
+  return el;
+}
+
+/** One button that opens everything in `keys`, or closes it if all of it is open. Closing also closes what is in `within`. */
+export function foldAll(what, keys, within, done) {
+  const all = () => keys.every((k) => open.has(k));
+  const el = h("button", { className: "icon-btn fold-all", disabled: !keys.length, onclick: () => {
+    const shut = all();
+    for (const k of shut ? [...keys, ...within] : keys) {
+      const [from, to] = shut ? [k, "-" + k] : ["-" + k, k];
+      if (open.delete(from) || keys.includes(k)) open.add(to);
+    }
+    done();
+  } });
+  el.follow = () => {
+    const text = all() && keys.length ? `Collapse ${what}` : `Expand ${what}`;
+    el.dataset.tip = text;
+    el.setAttribute("aria-label", text);
+    el.replaceChildren(icon(text.startsWith("C") ? "refold" : "unfold"));
+  };
+  el.follow();
   return el;
 }
 
