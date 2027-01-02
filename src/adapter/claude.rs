@@ -1,4 +1,4 @@
-//! Claude Code hooks. Behaviour verified in docs/hooks.md.
+//! Claude Code hooks. Behaviour verified in docs/claude-code.md.
 use super::{Answer, Capabilities, Harness, Item, Message, Source, Tool, Transcript, cap, first_line, fnv, is_memory, str_of};
 use crate::event::{Actor, Category, Draft, Kind, ToolAction};
 use serde_json::{Map, Value, json};

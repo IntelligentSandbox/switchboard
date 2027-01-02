@@ -1,4 +1,4 @@
-"""M0 probe driver: runs real Claude Code sessions, headless or through a pseudo-terminal."""
+"""The probe driver: runs real Claude Code sessions, headless or through a pseudo-terminal."""
 import fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios, time
 from pathlib import Path
 

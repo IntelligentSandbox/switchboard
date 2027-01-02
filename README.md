@@ -125,15 +125,21 @@ Keys: `Enter` open, `n` next item, `q` queue, `d` dismiss or mark reviewed, `t` 
 - **The Archive** saves words and a list of actions, not tool output. It reads the agent's own transcript, so save a session before the agent deletes it. Removing an entry does not delete the session. Taking a session out with the button in its panel can be undone for 30 days, but **Remove from Archive** on the Archive page is final.
 - **Your data** stays in `~/.switchboard`, readable only by you. Known secret formats are removed before saving, which cannot catch every secret. What you delete, and unpinned sessions without activity for 14 days, go to the Trash. After 30 days there, all that was recorded about them is erased and overwritten.
 - **Codex support is new** and tested less than Claude Code: see `docs/codex.md`. A failed Codex command can take 5 seconds to show as failed, and Codex does not share its compaction summaries or say which instruction files it loaded.
-- Works on macOS. Linux, and the desktop and IDE versions of Codex, are untested.
+- Works on macOS. On Linux the tests pass, but it has not been used with real agents. The desktop and IDE versions of Codex are untested.
 
 ## Development
 
-Debug builds read the UI from `src/ui/` on each request, so you can edit it and reload.
+Debug builds read the UI from `ui/` on each request, so you can edit it and reload.
 
     make test       # linter and all tests
     cargo test --release --test e2e overhead -- --ignored --nocapture    # hook overhead, limit 20 ms at p95
 
-`src/terminal/` holds one module per multiplexer. The terminal on the page is [xterm.js](https://xtermjs.org) (MIT license), kept in `src/ui/vendor/` and drawn with WebGL.
+`src/terminal/` holds one module per multiplexer. The terminal on the page is [xterm.js](https://xtermjs.org) 6.0.0 (MIT license), kept in `ui/vendor/` and drawn with WebGL.
 
-`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/hooks.md` and `docs/codex.md` list what the hooks of Claude Code and Codex do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.
+`src/adapter/` holds one module per agent, tested by replaying the recordings in `tests/fixtures/`. `docs/claude-code.md` and `docs/codex.md` list what the hooks of Claude Code and Codex do and do not guarantee, and `docs/database.md` describes the database. `SPEC.md` has the design and the progress so far.
+
+`make test` also runs on macOS and Linux for each pull request and each push to `main`.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you choose. Contributions are licensed the same way.

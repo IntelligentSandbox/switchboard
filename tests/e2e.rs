@@ -457,12 +457,15 @@ fn changed_functions_lead_to_their_call_and_prompt() {
         silent(&hook(home.path(), &payload("s", event, extra)).0);
     };
     let file = repo.join("src/lib.rs");
+    // File times on Linux can be several milliseconds behind the clock. A real agent takes longer than that to begin.
+    let begin = || std::thread::sleep(Duration::from_millis(if cfg!(target_os = "linux") { 12 } else { 0 }));
     const ROUNDS: u32 = 20;
     for n in 1..=ROUNDS {
         let id = format!("edit{n}");
         let input = json!({"file_path": file, "old_string": "x", "new_string": n.to_string()});
         send("UserPromptSubmit", &id, json!({"prompt": format!("make it {n}")}));
         send("PreToolUse", &id, json!({"tool_name": "Edit", "tool_use_id": id, "tool_input": input}));
+        begin();
         fs::write(&file, code(n)).unwrap();
         send("PostToolUse", &id, json!({"tool_name": "Edit", "tool_use_id": id, "tool_input": input, "tool_response": {}}));
     }
@@ -470,6 +473,7 @@ fn changed_functions_lead_to_their_call_and_prompt() {
     let input = json!({"command": "./tool"});
     send("UserPromptSubmit", "run", json!({"prompt": "run the tool"}));
     send("PreToolUse", "run", json!({"tool_name": "Bash", "tool_use_id": "run", "tool_input": input}));
+    begin();
     fs::write(&file, code(ROUNDS).replace("#[test]\nfn works() {\n    assert!(size() < 1000);\n}\n", "")).unwrap();
     fs::write(repo.join("made.txt"), "x").unwrap();
     send("PostToolUse", "run", json!({"tool_name": "Bash", "tool_use_id": "run", "tool_input": input, "tool_response": {}}));

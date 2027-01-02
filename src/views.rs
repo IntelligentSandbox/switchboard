@@ -14,7 +14,7 @@ const DAY: i64 = 86_400_000;
 const INBOX_DAYS: i64 = 14;
 /// A session with no events for this long no longer counts as working.
 const QUIET_AFTER: i64 = 2 * 3_600_000;
-/// In the terminal, text can reach us after the tool call it introduces (docs/hooks.md, question 5).
+/// In the terminal, text can reach us after the tool call it introduces (docs/claude-code.md, question 5).
 const TEXT_LAG: i64 = 2_000;
 const CARD_LINES: usize = 5;
 

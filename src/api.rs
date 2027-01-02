@@ -22,9 +22,9 @@ use tokio::sync::broadcast::error::RecvError;
 macro_rules! ui {
     ($name:literal) => {
         if cfg!(debug_assertions) {
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/", $name)).unwrap_or_default()
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/", $name)).unwrap_or_default()
         } else {
-            include_str!(concat!("ui/", $name)).to_owned()
+            include_str!(concat!("../ui/", $name)).to_owned()
         }
     };
 }

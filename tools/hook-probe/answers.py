@@ -1,6 +1,6 @@
-"""M4: what can a waiting hook answer, does the terminal stay usable meanwhile, and what comes first: hook or prompt?"""
+"""What can a waiting hook answer, does the terminal stay usable meanwhile, and what comes first: hook or prompt?"""
 import sys
-from q3_to_q7 import tui_case
+from scenarios import tui_case
 from probe import *
 
 EVENTS.append("Elicitation")

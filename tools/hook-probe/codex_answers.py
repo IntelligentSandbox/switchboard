@@ -1,6 +1,6 @@
-"""M4: can a waiting Codex hook answer a request, and does the terminal stay usable meanwhile?
+"""Can a waiting Codex hook answer a request, and does the terminal stay usable meanwhile?
 
-    PROBE_ROOT=$(mktemp -d) python codex_m4.py [allow|deny|late|key]
+    PROBE_ROOT=$(mktemp -d) python codex_answers.py [allow|deny|late|key]
 """
 import json, sys, threading, time
 from codex import *

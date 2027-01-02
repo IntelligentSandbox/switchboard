@@ -12,7 +12,7 @@ mod paths;
 mod redact;
 mod requests;
 mod risk;
-mod rust;
+mod rust_flags;
 mod shell;
 mod shim;
 mod snapshot;

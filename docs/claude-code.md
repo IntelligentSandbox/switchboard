@@ -132,6 +132,6 @@ The probe scripts are in `tools/hook-probe/`. Use them to check a new Claude Cod
     python3 -m venv /tmp/probe && /tmp/probe/bin/pip install pyte
     export PROBE_ROOT=$(mktemp -d)
     cd tools/hook-probe
-    /tmp/probe/bin/python q1_q2.py q1_hook_allows      # case names are listed in each script
-    /tmp/probe/bin/python q6_q8.py compact:manual SessionStart:haiku:1
-    /tmp/probe/bin/python m4.py                        # answers, and when the prompt appears
+    /tmp/probe/bin/python approvals.py q1_hook_allows      # case names are listed in each script
+    /tmp/probe/bin/python context.py compact:manual SessionStart:haiku:1
+    /tmp/probe/bin/python answers.py                   # answers, and when the prompt appears

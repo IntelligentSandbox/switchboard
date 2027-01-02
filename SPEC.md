@@ -16,11 +16,11 @@ Running agents on different tasks makes me the bottleneck. Every switch costs me
 
 ## Status
 
-Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180.0. Linux is untested.
+Updated 2027-01-01. Tested on macOS with Claude Code 2.1.358 and Codex CLI 0.180.0. On Linux the tests pass, but it has not been used with real agents.
 
 | Milestone | Status |
 |---|---|
-| M0: spike | Done. Remote approval is viable (`docs/hooks.md`) |
+| M0: spike | Done. Remote approval is viable (`docs/claude-code.md`) |
 | M1: read-only, Claude Code | Done. Both success tests held in real use |
 | M2: read-only, Codex | Built. Tested mostly against a scripted stand-in for the model, and not in daily use (`docs/codex.md`) |
 | M3: semantic changes | Done. Not tested with real Codex |
@@ -186,7 +186,7 @@ In the session panel, the **Now** tab gets the session's own terminal below the 
 - **No multiplexer, or the session has ended:** the latest exchange is shown instead, and why there is no terminal.
 - **Replying counts as reviewing:** a prompt I send from this terminal, or an answer to a request, marks the session reviewed as of the moment I sent it.
 
-**Typing is locked while a request is open,** because a key could accept it. The daemon enforces this, not the page. Locking at the request is too late, because a key from just before it can still accept the prompt. So keys are held for 150 ms when a tool call begins, and dropped if it asks (measured in `docs/hooks.md`). Not covered: a request that takes longer than that to come, and the network prompt of a sandboxed command, which no hook reports. I can unlock the terminal for that one request, to answer it there.
+**Typing is locked while a request is open,** because a key could accept it. The daemon enforces this, not the page. Locking at the request is too late, because a key from just before it can still accept the prompt. So keys are held for 150 ms when a tool call begins, and dropped if it asks (measured in `docs/claude-code.md`). Not covered: a request that takes longer than that to come, and the network prompt of a sandboxed command, which no hook reports. I can unlock the terminal for that one request, to answer it there.
 
 **Rules for approvals:**
 - The harness's permission rules stay in force. Switchboard only relays my decision.
@@ -207,7 +207,7 @@ In the session panel, the **Now** tab gets the session's own terminal below the 
 - An answer is the return value of the waiting hook, tied to that one request. It is never typed into the terminal.
 - The terminal prompt stays usable, and the first answer wins. If I answered there, the controls disappear.
 - If several requests are open, for example from subagents, show them one at a time, critical ones first, then the oldest, each with who asked.
-- Codex hides its own prompt while a hook waits, and so does Claude Code for forms. Waiting would block the terminal, so these hooks return at once (`docs/hooks.md`, `docs/codex.md`).
+- Codex hides its own prompt while a hook waits, and so does Claude Code for forms. Waiting would block the terminal, so these hooks return at once (`docs/claude-code.md`, `docs/codex.md`).
 
 ### Chaos mode
 
@@ -236,7 +236,7 @@ See and answer the agents on all my machines from one page, and see when an agen
 | Which machines I have, and how to reach them | Yes: `herdr machine list --json` |
 | Starting an agent on another machine | Yes: `herdr --machine <name> agent start` |
 | Prompts, tool calls, approvals and changes | No. Only hooks report these, so each machine needs `sb` |
-| A live terminal from another machine | No. `--machine` refuses terminal streams |
+| A live terminal from another machine | Only in its own window. `--machine` does not pass terminal streams to other programs |
 
 So herdr says where the machines are, and Switchboard has its own link to each. With only tmux, I add a machine by its SSH name.
 
@@ -262,7 +262,7 @@ So herdr says where the machines are, and Switchboard has its own link to each. 
 - **Hide from map:** takes the machine's sessions off the map, out of the queue and out of Chaos mode until I show it again. It stays in the panel, faded. Its critical approvals still reach the queue
 
 **Order,** each step usable by itself:
-1. Linux support, tested, since most remote machines run it
+1. Linux with real agents, since most remote machines run it. File times there can be a few milliseconds behind the clock, so a change made right after a hook can be missed. Check that no agent is that fast
 2. the link, and sessions from all machines on one map and in one queue
 3. the Machines panel
 4. answers and terminals over the link
@@ -290,7 +290,7 @@ Tauri shell around the same UI, for tray status and native notifications. Tauri 
 - One command, `curl -fsSL <release URL>/install.sh | sh`, with no Rust needed. It picks the prebuilt binary, checks its SHA-256, puts `sb` in `~/.local/bin`, then runs `sb install`. Never needs `sudo`. Updating is the same command again.
 - `sb service install` and `sb service uninstall` start the daemon at login and restart it after a crash: launchd on macOS, a systemd user unit on Linux. Like `sb install`, they show the file and ask first. `sb uninstall` also removes the service.
 - macOS binaries are signed and notarized. CI builds and publishes them from a git tag.
-- macOS and Linux first. Open source (Apache-2.0 or MIT). No account, no telemetry, everything local.
+- macOS and Linux first. Open source (MIT or Apache-2.0, as you choose). No account, no telemetry, everything local.
 - Useful within 2 minutes. `sb install` shows the exact change to each agent's settings and asks first, and `sb uninstall` restores them exactly.
 - From this release on, version the event schema and the local API. Document the adapter interface and ship recorded payloads, so contributors can add a harness without having it installed.
 

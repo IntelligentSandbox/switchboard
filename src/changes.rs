@@ -1,7 +1,7 @@
 //! What a session changed: each call's changes as events, and the versions of the files behind them.
 use crate::event::{Actor, Category, Draft, Event, Kind, Risk};
 use crate::redact;
-use crate::rust::{self, Flag};
+use crate::rust_flags::{self, Flag};
 use crate::snapshot::{self, Change, Content, Place};
 use crate::store::{Extra, Store};
 use anyhow::Result;
@@ -233,14 +233,14 @@ fn compare(name: &str, before: Option<(&str, &str)>, after: Option<(&str, &str)>
 fn diff(name: &str, before: Option<&str>, after: Option<&str>) -> Diff {
     let mut out = Diff { whole: lines(before.unwrap_or_default(), after.unwrap_or_default(), 1, 1), ..Default::default() };
     if name.rsplit('/').next() == Some("Cargo.toml") {
-        out.flags = rust::dependencies(before, after);
+        out.flags = rust_flags::dependencies(before, after);
     }
     if !name.ends_with(".rs") {
         return out;
     }
     // Code is often invalid for a moment between two edits. It would look as if everything in it was deleted.
     // The parser also rejects some valid new syntax, so what it did not understand before says nothing.
-    let bad = |t: Option<&str>| t.is_some_and(rust::broken);
+    let bad = |t: Option<&str>| t.is_some_and(rust_flags::broken);
     if bad(before) != bad(after) {
         return Diff { broken: true, ..out };
     }
@@ -277,7 +277,7 @@ fn diff(name: &str, before: Option<&str>, after: Option<&str>) -> Diff {
         out.entities.push(Part::new(entity, [(text(&c.before_content), old_line), (text(&c.after_content), c.start_line)]));
     }
     let renamed: Vec<(String, String)> = found.iter().filter_map(|c| Some((c.old_entity_name.clone()?, c.entity_name.clone()))).collect();
-    out.flags.extend(rust::flags(name, before, after, &renamed));
+    out.flags.extend(rust_flags::flags(name, before, after, &renamed));
     out
 }
 
