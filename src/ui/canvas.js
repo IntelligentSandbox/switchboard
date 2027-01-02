@@ -204,7 +204,7 @@ export function draw(nodes, shown, { focus, muted, selected }) {
   const active = document.activeElement?.dataset?.node; // keep keyboard focus across redraws
   world.replaceChildren(...pieces.map((p) => p.el));
   if (active) world.querySelector(`[data-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
-  if ((!touched && !selected) || !drawn) fit(false);
+  if ((!touched && !selected) || !drawn) fit(drawn);
   drawn = true;
 }
 let drawn = false;
@@ -224,10 +224,10 @@ function bin(key, text, style = {}) {
 
 function card(s, x, y, dim, selected) {
   const st = statusOf(s.status, s.level);
-  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
+  return h("a", { className: `node ${st.tone}${dim ? " dim" : ""}${selected ? " selected" : ""}${s.visiting ? " visiting" : ""}`, href: sessionUrl(s.session_id), "data-node": s.session_id, "data-key": "session:" + s.session_id, "data-tint": s.color, title: sessionTip(s, label(s)),
     "aria-label": [`${st.label}: ${label(s)}`, name(keysOf(s).project), agentName(s)].join(", "), style: { left: x + "px", top: y + "px", width: W + "px", height: H + "px" } },
     h("div", { className: "node-title" }, label(s)),
-    h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim foot-end" }, agentMark(s), ago(s.since))));
+    h("div", { className: "node-foot" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), h("span", { className: "dim foot-end" }, s.visiting && h("span", { className: "pin", title: "Hidden, closed or inactive: it is only here while it is open. Pin it in its panel to keep it here" }, icon("hide")), s.pinned && h("span", { className: "pin", title: "Pinned: it stays on the canvas, whatever its age. Change that in its panel" }, icon("pin")), agentMark(s), ago(s.since))));
 }
 
 function sub(s, a, x, y, dim) {
@@ -241,8 +241,17 @@ function sub(s, a, x, y, dim) {
 // On narrow windows the panel lies over the map instead of beside it.
 const room = () => {
   const pad = innerWidth > 900 ? 40 : 16;
-  return { left: pad, top: 136, w: root.clientWidth - 2 * pad, h: root.clientHeight - 136 - 68 };
+  return { left: pad, top: 136, w: widthAtRest() - 2 * pad, h: root.clientHeight - 136 - 68 };
 };
+/** The map's width once the panels beside it have finished moving, so that the map can move along with them. */
+function widthAtRest() {
+  const moving = document.getAnimations().filter((a) => a instanceof CSSTransition && a.effect.target.matches("#panel, #queue"));
+  const times = moving.map((a) => a.currentTime);
+  for (const a of moving) a.currentTime = a.effect.getComputedTiming().endTime - 0.01;
+  const width = root.clientWidth;
+  moving.forEach((a, i) => { a.currentTime = times[i] ?? 0; });
+  return width;
+}
 
 function show(r, smooth, max = 1) {
   const v = room();

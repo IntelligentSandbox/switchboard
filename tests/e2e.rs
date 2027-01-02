@@ -248,17 +248,18 @@ fn archives_by_hand_and_automatically() {
     assert_eq!(d.send("POST", "/api/v1/archive", json!({"session_id": "s"})), (200, json!({"id": v["id"]})));
     let entry = d.get(&one);
     assert_eq!((&entry["body"][1]["text"], &entry["resume"], &entry["deleted"]), (&json!("Second answer"), &json!(null), &json!(null)));
-    for show in [false, true] {
-        assert_eq!(d.send("POST", &format!("{one}/canvas"), json!({"show": show})), (200, json!({"session_id": "s"})));
-        assert_eq!((&d.get(&one)["on_canvas"], d.get("/api/v1/overview").as_array().unwrap().len()), (&json!(show), show as usize));
+    for (show, drawn, pinned) in [("hide", 0, json!(null)), ("default", 1, json!(false)), ("pin", 1, json!(true))] {
+        assert_eq!(d.send("POST", "/api/v1/sessions/s/show", json!({"show": show})).0, 200);
+        let map = d.get("/api/v1/overview");
+        assert_eq!((&d.get("/api/v1/sessions/s/card")["show"], map.as_array().unwrap().len(), &map[0]["pinned"]), (&json!(show), drawn, &pinned));
     }
 
     // Deleting the session leaves the copy, which cannot bring it back by itself.
     let (status, t) = d.send("POST", "/api/v1/trash", json!({"key": "session:s"}));
     assert_eq!((status, d.get("/api/v1/overview"), &d.get("/api/v1/trash")[0]["id"]), (200, json!([]), &t["id"]));
     assert_eq!((&d.get(&one)["deleted"], &d.get("/api/v1/sessions/s/card")["trashed"]), (&json!("trash"), &json!(true)));
-    assert_eq!(d.send("POST", &format!("{one}/canvas"), json!({"show": true})).0, 404);
-    assert_eq!((d.get("/api/v1/overview"), d.send("POST", "/api/v1/archive/99/canvas", json!({"show": true})).0), (json!([]), 404));
+    assert_eq!((d.send("POST", "/api/v1/sessions/s/show", json!({"show": "pin"})).0, d.get("/api/v1/overview")), (404, json!([])));
+    assert_eq!((d.send("POST", "/api/v1/sessions/s/restore", json!({})).0, &d.get(&one)["deleted"]), (200, &json!(null)));
 
     assert_eq!(d.send("DELETE", &one, json!({})).0, 200);
     assert_eq!(d.get("/api/v1/archive").as_array().unwrap().len(), 1);

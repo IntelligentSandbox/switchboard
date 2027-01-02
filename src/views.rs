@@ -1,7 +1,7 @@
 //! Everything the UI shows, computed from the event log on read.
 use crate::{archive, changes};
 use crate::event::{Actor, Category, Event, Kind, Level};
-use crate::layout::{Key, Layout, Place};
+use crate::layout::{Key, Layout, PINNED, Place, Show};
 use crate::store::Store;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -216,17 +216,17 @@ pub struct SessionRow {
     pub ended: bool,
 }
 
-/// The latest sessions, and any the user put on the map. Not those in the trash.
-pub fn sessions(store: &Store) -> Result<Vec<SessionRow>> {
+/// The latest sessions, any the user put on the map, and `open` whatever its age. Not those in the trash.
+pub fn sessions(store: &Store, open: Option<&str>) -> Result<Vec<SessionRow>> {
     let mut q = store.db.prepare_cached(
         "SELECT session_id, harness, MAX(ts), (SELECT project FROM events p WHERE p.session_id = e.session_id ORDER BY ts DESC, id DESC LIMIT 1),
          (SELECT COALESCE(shown_until, 0) FROM sessions s WHERE s.session_id = e.session_id) AS shown
          FROM events e WHERE session_id NOT IN (SELECT session_id FROM sessions WHERE trash_id IS NOT NULL)
-         GROUP BY session_id ORDER BY COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
+         GROUP BY session_id ORDER BY session_id IS ?1 DESC, COALESCE(shown, 0) DESC, MAX(ts) DESC LIMIT 200",
     )?;
     type Found = (String, String, i64, Option<String>, Option<i64>);
     let rows: Vec<Found> =
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        q.query_map([open], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
     let layout = Layout::load(store)?;
     rows.into_iter()
         .map(|(session_id, harness, last_seen, folder, shown)| {
@@ -257,6 +257,10 @@ pub struct Node {
     pub goal: String,
     /// approval | question | failure | finished | working | interrupted | quiet | ended
     pub status: &'static str,
+    /// The user keeps it on the map.
+    pub pinned: bool,
+    /// It is only on the map while the user looks at it.
+    pub visiting: bool,
     pub level: Option<Level>,
     /// When it got into this state.
     pub since: i64,
@@ -284,19 +288,25 @@ fn hidden(store: &Store, session: &str) -> Result<bool> {
     Ok(q.query_row([session], |r| r.get(0)).optional()?.unwrap_or(false))
 }
 
+fn shown(store: &Store, session: &str) -> Result<Show> {
+    let pinned = store.db.prepare_cached("SELECT 1 FROM sessions WHERE session_id = ? AND shown_until = ?")?.exists(params![session, PINNED])?;
+    Ok(if pinned { Show::Pin } else if hidden(store, session)? { Show::Hide } else { Show::Default })
+}
+
 /// Sessions worth drawing: those that need the user, were active in the last day or were put there, except the
-/// ones the user hid. `all` adds the rest.
-pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
+/// ones the user hid. `all` adds the rest, and `open` is the one the user is looking at, which is always drawn.
+pub fn overview(store: &Store, now: i64, all: bool, open: Option<&str>) -> Result<Vec<Node>> {
     let mut needs: HashMap<String, InboxItem> = HashMap::new();
     for i in build_inbox(store, now, vec![], false, false)?.items {
         // Items are sorted with critical ones first, so the first one per session is the one to show.
         needs.entry(i.event["session_id"].as_str().unwrap_or_default().to_owned()).or_insert(i);
     }
     let mut out = vec![];
-    for s in sessions(store)? {
+    for s in sessions(store, open)? {
         let need = needs.remove(&s.session_id);
         let old = need.is_none() && s.shown_until <= now && (s.ended || now - s.last_seen > DAY);
-        if !all && (old || hidden(store, &s.session_id)?) {
+        let visiting = !all && (old || hidden(store, &s.session_id)?);
+        if visiting && open != Some(&s.session_id) {
             continue;
         }
         let started = store.db.query_row("SELECT MIN(ts) FROM events WHERE session_id = ?", [&s.session_id], |r| r.get(0))?;
@@ -305,7 +315,7 @@ pub fn overview(store: &Store, now: i64, all: bool) -> Result<Vec<Node>> {
             None => (phase(store, &s.session_id, s.last_seen, now)?, None, s.last_seen),
         };
         let agents = agents(store, &s.session_id)?;
-        out.push(Node { status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, at: s.at, harness: s.harness, goal: s.goal });
+        out.push(Node { visiting, pinned: s.shown_until == PINNED, status, level, since, started, agents, session_id: s.session_id, folder: s.folder, cwd: s.cwd, place: s.place, name: s.name, color: s.color, at: s.at, harness: s.harness, goal: s.goal });
     }
     // Oldest first and never by urgency, so a card keeps its place while its state changes.
     out.sort_by(|a, b| (a.started, &a.session_id).cmp(&(b.started, &b.session_id)));
@@ -410,6 +420,8 @@ pub struct Card {
     pub goal: Option<Line>,
     pub latest_ask: Option<Line>,
     pub note: Option<String>,
+    /// Whether the user wants it on the map.
+    pub show: Show,
     pub last_reviewed: Option<i64>,
     pub files: Lines,
     pub failures: Lines,
@@ -485,6 +497,7 @@ pub fn card(store: &Store, session: &str, now: i64) -> Result<Option<Card>> {
         goal: prompts.first().map(|e| text(e)),
         latest_ask: prompts.last().filter(|_| prompts.len() > 1).map(|e| text(e)),
         note,
+        show: shown(store, session)?,
         last_reviewed,
         files: Lines::latest(files),
         failures: Lines::latest(failures),
@@ -836,7 +849,7 @@ pub mod tests {
     use crate::ingest::tests::{replay, replay_into};
 
     fn session(store: &Store) -> String {
-        sessions(store).unwrap()[0].session_id.clone()
+        sessions(store, None).unwrap()[0].session_id.clone()
     }
 
     #[test]
@@ -901,7 +914,7 @@ pub mod tests {
         s.set("muted", "1").unwrap();
         assert_eq!(order(&s), ["critical"], "muting holds the focus too");
         assert_eq!(inbox(&s, 5000).unwrap().held, 3);
-        assert_eq!(overview(&s, 5000, false).unwrap().len(), 4, "the map still shows them");
+        assert_eq!(overview(&s, 5000, false, None).unwrap().len(), 4, "the map still shows them");
         s.set("muted", "0").unwrap();
         assert_eq!(order(&s), ["critical", "old-other", "new-other"], "the focus is back");
     }
@@ -993,17 +1006,17 @@ pub mod tests {
         let mut s = Store::memory();
         waiting(&mut s, "first", "/a", "make", 1000);
         waiting(&mut s, "second", "/b", "rm -rf /", 2000);
-        let nodes = overview(&s, 5000, false).unwrap();
+        let nodes = overview(&s, 5000, false, None).unwrap();
         assert_eq!(nodes.iter().map(|n| (n.session_id.as_str(), n.status, n.level)).collect::<Vec<_>>(),
                    [("first", "approval", Some(Level::Normal)), ("second", "approval", Some(Level::Critical))], "ordered by start, not by urgency");
         assert_eq!(card(&s, "first", 5000).unwrap().unwrap().actions, 0, "a command waiting for approval has not run");
 
         let (s, ..) = replay("subagents_foreground");
-        let n = overview(&s, 1_100_000, false).unwrap();
+        let n = overview(&s, 1_100_000, false, None).unwrap();
         let mut labels: Vec<_> = n[0].agents.iter().map(|a| (a.label.as_str(), a.status)).collect();
         labels.sort();
         assert_eq!(labels, [("Create one.txt", "done"), ("Create two.txt", "done")]);
-        assert!(overview(&s, 1_100_000 + 2 * DAY, false).unwrap().iter().all(|n| n.status == "finished"), "old sessions stay only if they need you");
+        assert!(overview(&s, 1_100_000 + 2 * DAY, false, None).unwrap().iter().all(|n| n.status == "finished"), "old sessions stay only if they need you");
     }
 
     #[test]
@@ -1012,8 +1025,8 @@ pub mod tests {
         for (i, n) in ["approval_two_subagents", "question_asked", "subagents_foreground"].iter().enumerate() {
             replay_into(&mut store, n, 1_000_000 + i as i64 * 700);
         }
-        assert_eq!(sessions(&store).unwrap().len(), 3);
-        for s in sessions(&store).unwrap() {
+        assert_eq!(sessions(&store, None).unwrap().len(), 3);
+        for s in sessions(&store, None).unwrap() {
             assert!(store.session(&s.session_id).unwrap().iter().all(|e| e.session_id == s.session_id));
             assert!(card(&store, &s.session_id, 1_100_000).unwrap().unwrap().goal.is_some());
         }

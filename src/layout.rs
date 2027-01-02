@@ -237,6 +237,35 @@ pub fn color(store: &Store, key: &Key, color: &str) -> Result<bool> {
     } > 0)
 }
 
+/// `shown_until` of a pinned session.
+pub const PINNED: i64 = i64::MAX;
+
+/// Whether the user wants a session on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Show {
+    /// Always. It is never moved to the trash for being inactive either.
+    Pin,
+    /// While it is recent or needs the user.
+    Default,
+    /// Not until something new happens in it.
+    Hide,
+}
+
+/// False if there is no such session, or it was deleted.
+pub fn show(store: &Store, session: &str, how: Show, now: i64) -> Result<bool> {
+    if !known(store, session)? || Layout::load(store)?.trashed(session) {
+        return Ok(false);
+    }
+    store.atomic(|| {
+        // It may have been pinned for longer than the two weeks, which would otherwise be over at once.
+        store.exec("UPDATE sessions SET touched = ? WHERE session_id = ? AND shown_until = ?", &[&now, &session, &PINNED])?;
+        store.set_session(session, "shown_until", (how == Show::Pin).then_some(PINNED))?;
+        store.set_session(session, "hidden_at", (how == Show::Hide).then_some(now))
+    })?;
+    Ok(true)
+}
+
 pub fn known(store: &Store, session: &str) -> Result<bool> {
     Ok(store.db.prepare_cached("SELECT 1 FROM events WHERE session_id = ? LIMIT 1")?.exists([session])?)
 }

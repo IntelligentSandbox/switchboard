@@ -55,14 +55,14 @@ pub fn put(store: &Store, key: &str, now: i64) -> Result<i64> {
     })
 }
 
-/// Moves each session that has been inactive for two weeks to the trash, as an entry of its own. Returns how many.
+/// Moves each session that has been inactive for two weeks, unless it is pinned, to the trash, as an entry of its own. Returns how many.
 pub fn put_inactive(store: &Store, now: i64) -> Result<usize> {
     store.atomic(|| {
         let mut q = store.db.prepare_cached(
-            "SELECT e.session_id FROM events e LEFT JOIN sessions s ON s.session_id = e.session_id WHERE s.trash_id IS NULL
-             GROUP BY e.session_id HAVING MAX(MAX(e.ts), COALESCE(s.touched, 0)) <= ?",
+            "SELECT e.session_id FROM events e LEFT JOIN sessions s ON s.session_id = e.session_id WHERE s.trash_id IS NULL AND COALESCE(s.shown_until, 0) < ?2
+             GROUP BY e.session_id HAVING MAX(MAX(e.ts), COALESCE(s.touched, 0)) <= ?1",
         )?;
-        let due: Vec<String> = q.query_map([now - INACTIVE], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let due: Vec<String> = q.query_map([now - INACTIVE, layout::PINNED], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for s in &due {
             store.exec("INSERT INTO trash (key, ts, auto) VALUES ('session:' || ?, ?, 1)", &[s, &now])?;
             store.set_session(s, "trash_id", store.db.last_insert_rowid())?;
@@ -184,7 +184,7 @@ fn erase(store: &Store, id: i64, key: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{names, rename, shift};
+    use crate::layout::{Show, names, rename, shift};
     use crate::views::tests::waiting;
     use serde_json::json;
 
@@ -197,7 +197,7 @@ mod tests {
         s
     }
     fn map(s: &Store, now: i64) -> Vec<String> {
-        views::overview(s, now, false).unwrap().into_iter().map(|n| n.session_id).collect()
+        views::overview(s, now, false, None).unwrap().into_iter().map(|n| n.session_id).collect()
     }
     fn count(s: &Store, table: &str) -> i64 {
         s.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
@@ -241,6 +241,39 @@ mod tests {
         restore(&s, id, late).unwrap();
         assert_eq!(map(&s, late), ["b"], "the latest one shows, the other stays among the older ones");
         assert!(map(&s, late + DAY + 1).is_empty(), "for a day, like anything recent");
+    }
+
+    #[test]
+    fn a_session_can_be_pinned_or_hidden() {
+        let mut s = three();
+        let on_map = |s: &Store, now| (map(s, now).contains(&"a".to_owned()), views::card(s, "a", now).unwrap().unwrap().show);
+        assert_eq!(on_map(&s, 5000), (true, Show::Default));
+        layout::show(&s, "a", Show::Hide, 5000).unwrap();
+        assert_eq!(on_map(&s, 5000), (false, Show::Hide), "though it is recent and waiting");
+        assert_eq!(views::overview(&s, 5000, true, None).unwrap().len(), 3);
+        assert_eq!(views::inbox(&s, 5000).unwrap().items.len(), 3, "what it waits for stays in the queue");
+        // Looking at it draws it until the user looks at something else, and changes nothing.
+        let looking = |id| views::overview(&s, 5000, false, Some(id)).unwrap().into_iter().map(|n| (n.session_id, n.visiting)).collect::<Vec<_>>();
+        assert_eq!(looking("a"), [("a".into(), true), ("b".into(), false), ("c".into(), false)]);
+        assert_eq!((looking("b").len(), on_map(&s, 5000)), (2, (false, Show::Hide)));
+        waiting(&mut s, "a", "/one", "make", 6000);
+        assert_eq!(on_map(&s, 6000), (true, Show::Default), "something new happened");
+        // Restoring it shows it, even if it was hidden before.
+        layout::show(&s, "a", Show::Hide, 7000).unwrap();
+        let id = put(&s, "session:a", 7000).unwrap();
+        assert_eq!(views::overview(&s, 7000, false, Some("a")).unwrap().len(), 2, "what is in the trash is not drawn");
+        assert!(!layout::show(&s, "a", Show::Pin, 7000).unwrap() && !layout::show(&s, "gone", Show::Pin, 7000).unwrap());
+        restore(&s, id, 8000).unwrap();
+        assert!(on_map(&s, 8000).0);
+
+        // Answered and old, so only the pin keeps it.
+        s.exec("INSERT INTO cleared SELECT id, 1 FROM events", &[]).unwrap();
+        let late = 40 * DAY;
+        layout::show(&s, "a", Show::Pin, 9000).unwrap();
+        assert_eq!((put_inactive(&s, late).unwrap(), on_map(&s, late)), (2, (true, Show::Pin)));
+        // Without it, the two weeks start then, not when it was last active.
+        layout::show(&s, "a", Show::Default, late).unwrap();
+        assert_eq!((on_map(&s, late), put_inactive(&s, late + INACTIVE - 1).unwrap(), put_inactive(&s, late + INACTIVE).unwrap()), ((false, Show::Default), 0, 1));
     }
 
     #[test]

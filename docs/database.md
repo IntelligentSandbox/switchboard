@@ -52,7 +52,7 @@ The main columns of `events`:
 
 | Table | One row is | Worth knowing |
 |---|---|---|
-| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is hidden or in the Trash | Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
+| `sessions` | One session's place and your changes to it: project or group, name, color, note, whether it is pinned, hidden or in the Trash | `hidden_at` is when it was hidden, and `shown_until` is how long it stays on the canvas: the largest possible number if it is pinned. Without a project or group it is unsorted, and `x` and `y` are its place on the canvas. `folder` is the repository it was started in. `context_used` and `context_window` are in tokens. `last_looked` is no longer used |
 | `projects` | A project: name, description, color, place on the canvas | `kept` marks one that stays while it is empty. `path` is no longer used |
 | `folders` | A folder, and the project that new sessions in it join | One project per folder. A folder without a row has none |
 | `session_groups` | A group inside a project | |

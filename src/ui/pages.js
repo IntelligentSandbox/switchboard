@@ -228,7 +228,7 @@ async function stats() {
 let query = "";
 let adding = false;
 let editing = false; // the title of the open entry
-let deleting = false;
+let removing = false;
 let whole = 0; // the long entry shown in full
 let drawn = ""; // what is on screen, to skip redraws that would change nothing
 const LIMIT = 400;
@@ -239,8 +239,8 @@ async function archive(box, refresh) {
   const id = Number(route().parts[1]) || 0;
   const [list, entry] = await Promise.all([api("/archive?q=" + encodeURIComponent(query)), id ? api("/archive/" + id).catch(() => null) : null]);
   if (route().parts[0] !== "archive" || (Number(route().parts[1]) || 0) !== id) return;
-  if (!refresh) [adding, editing, deleting] = [adding && !id, false, false];
-  const state = JSON.stringify([list, entry && { ...entry, body: 0 }, id, adding, editing, deleting, whole, box.archive_all, box.names]);
+  if (!refresh) [adding, editing, removing] = [adding && !id, false, false];
+  const state = JSON.stringify([list, entry && { ...entry, body: 0 }, id, adding, editing, removing, whole, box.archive_all, box.names]);
   if (refresh && state === drawn) return;
   const scroll = page.dataset.view === "archive" + id ? page.querySelector(".reader")?.scrollTop : 0;
   const shelf = page.querySelector(".entries")?.scrollTop;
@@ -318,16 +318,15 @@ function reader(e) {
     h("a", { className: "back", href: "#/archive" }, "All saved items"),
     editing ? h("input", { id: "entry-title", className: "retitle", value: e.title, maxLength: 120, "aria-label": "Title", "data-focus": true, onblur: rename, onkeydown: (ev) => { if (ev.key === "Enter") ev.target.blur(); else if (ev.key === "Escape") { editing = false; redraw(); } } })
       : h("h1", {}, e.title, " ", h("button", { className: "icon-btn", title: "Rename", "aria-label": "Rename", onclick: () => { editing = true; redraw(); } }, icon("pencil"))),
-    h("p", { className: "dim small" }, [e.project && name("project:" + e.project), `saved ${since(e.saved)}`, e.updated !== e.saved && `updated ${since(e.updated)}`].filter(Boolean).join(" · "), e.session_id && [" · ", e.deleted === "erased" ? "the session itself was deleted" : e.deleted ? ["the session is in the ", h("a", { href: "#/trash" }, "Trash")] : h("a", { href: sessionUrl(e.session_id) }, "Open the session")]),
+    h("p", { className: "dim small" }, [e.project && name("project:" + e.project), `saved ${since(e.saved)}`, e.updated !== e.saved && `updated ${since(e.updated)}`].filter(Boolean).join(" · "), e.session_id && [" · ", e.deleted === "erased" ? "the session itself was erased"
+      : e.deleted ? h("button", { className: "link", title: "It is in the Trash. This puts it back where it was", onclick: async () => { await context.restore(e.session_id); redraw(); } }, "Restore this session to canvas")
+      : h("a", { href: sessionUrl(e.session_id) }, "Open this session")]),
     e.session_id && h("p", { className: "small resume" }, icon("terminal"), e.resume
       ? [h("span", {}, "Your agent still has this session."), h("button", { className: "link", title: e.resume, onclick: act(async () => { await navigator.clipboard.writeText(e.resume); context.toast("Copied. Paste it into a terminal."); }) }, "Copy the command to resume it")]
       : h("span", { className: "dim" }, "Your agent no longer has this session, so you can read it here but not resume it.")),
-    deleting ? h("div", { className: "confirm" }, h("span", {}, "Delete this copy? ", h("span", { className: "dim" }, e.session_id ? "The session's timeline is not affected." : "This cannot be undone.")), h("button", { className: "danger", onclick: act(async () => { await api(at, undefined, "DELETE"); deleting = false; drawn = ""; go("#/archive"); }) }, "Delete"), h("button", { onclick: () => { deleting = false; redraw(); } }, "Keep"))
+    removing ? h("div", { className: "confirm" }, h("span", {}, "Remove this from the Archive? ", h("span", { className: "dim" }, live ? "This erases the saved copy for good. The session itself stays." : "This erases it for good.")), h("button", { className: "danger", onclick: act(async () => { await api(at, undefined, "DELETE"); removing = false; drawn = ""; go("#/archive"); }) }, "Remove"), h("button", { onclick: () => { removing = false; redraw(); } }, "Keep"))
       : h("div", { className: "row-actions" }, button("copy", "Copy", "Copy as Markdown, for example to paste into another agent", act(async () => { await navigator.clipboard.writeText(markdown(e)); context.toast("Copied as Markdown."); })), button("download", "Download", "Save as a Markdown file", download),
-          live && (e.on_canvas
-            ? button("hide", "Hide from canvas", "Take this session off the canvas and out of the sidebar. It comes back when something new happens in it, and “Show all” still lists it", act(async () => { await api(at + "/canvas", { show: false }); context.toast("Hidden from the canvas."); redraw(); }))
-            : button("eye", "Unhide from canvas", "Put this session back on the canvas and in the sidebar. It stays until you hide it, or until it goes to the Trash after 14 days without activity", act(async () => { await api(at + "/canvas", { show: true }); context.toast("Back on the canvas."); redraw(); }))),
-          live && button("refresh", "Update", "Save the session again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("trash", "Delete", "Remove this copy from the Archive", () => { deleting = true; redraw(); })),
+          live && button("refresh", "Update", "Save the session again, with anything said since", act(async () => { await api("/archive", { session_id: e.session_id }); context.toast("Updated."); redraw(); })), button("x", "Remove from Archive", "Erase this saved copy. The session itself is not deleted", () => { removing = true; redraw(); })),
     h("section", { className: "convo", "aria-labelledby": "convo-head" },
       h("header", {}, h("h2", { id: "convo-head" }, e.session_id ? "Conversation" : "Your note"), e.session_id && h("span", { className: "dim small" }, [count(e.messages, "message"), actions > 0 && count(actions, "action")].filter(Boolean).join(" · "))),
       h("div", { className: "talk" }, talk(e, rows)),

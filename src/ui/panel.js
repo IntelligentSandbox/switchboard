@@ -272,6 +272,12 @@ async function state(id) {
 let shown = ""; // which session and tab is on screen
 let latest = 0;
 let wide = null; // the user's choice, or null to follow the view: the line needs the room
+/** Whether a session stays on the map. Exactly one of the three is on. */
+const keeping = (id, now) => h("div", { className: "seg small", role: "group", "aria-label": "On the canvas" }, [
+  ["pin", "Pin", "Always on the canvas, even when it is closed or inactive. It does not move to the Trash by itself"],
+  ["default", "Default", "On the canvas until it is closed or inactive for a day. After 14 days without activity it moves to the Trash"],
+  ["hide", "Hide", "Off the canvas, unless something new happens in it. After 14 days without activity it moves to the Trash"],
+].map(([v, text, hint]) => h("button", { title: hint, "aria-pressed": String(v === now), onclick: () => v !== now && context.keep(id, v) }, text)));
 const isWide = (view) => wide ?? (view === "timeline" && layout === "line");
 
 /** Where something is, from the outside in. */
@@ -377,8 +383,7 @@ export async function render({ session: id, place, view, query }, refresh) {
   if (place) return renderPlace(place, refresh);
   picking = null;
   if (!id) {
-    panel.hidden = true;
-    panel.replaceChildren();
+    panel.hidden = true; // what it showed stays while it closes
     shown = "";
     return null;
   }
@@ -410,7 +415,7 @@ export async function render({ session: id, place, view, query }, refresh) {
         !c.trashed && deleteButton(key),
         h("button", { className: "icon-btn", title: "Wider or narrower", "aria-label": "Wider or narrower", onclick: () => { wide = !isWide(view); panel.classList.toggle("wide", wide); } }, icon("wide")),
         close()),
-      h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true)),
+      h("div", { className: "badges" }, h("span", { className: "chip " + st.tone, title: st.hint }, icon(st.icon), st.label), agentMark(c, true), !c.trashed && keeping(id, c.show)),
       heading(key, c.name || start, c.name || "", start, c.cwd && `Started in ${c.cwd}`),
       long && fold("goal" + id, h("span", { className: "small" }, "Your words"), () => [h("div", { className: "quote" }, words(goal)), c.latest_ask && [h("h4", {}, "Latest ask"), h("div", { className: "quote" }, words(c.latest_ask.text))]]),
       h("nav", { className: "tabs", "aria-label": "Session views" }, tab("", "Now", "bell", "What it needs from you and what changed"), tab("timeline", "Timeline", "clock", "Everything that happened, step by step"), tab("changes", "Changes", "pencil", "What it changed, by file and function, and why"), tab("state", "State", "layers", "What the agent is probably working from: summaries, instruction files and its plan"))),

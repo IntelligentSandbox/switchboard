@@ -54,8 +54,8 @@ fn found(v: Option<impl serde::Serialize>) -> Reply {
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/inbox", get(inbox))
-        .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all)?))))
-        .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store())?))))
+        .route("/overview", get(async |State(a): Ctx, Query(o): Query<Overview>| found(Some(views::overview(&a.store(), now(), o.all, o.open.as_deref())?))))
+        .route("/sessions", get(async |State(a): Ctx| found(Some(views::sessions(&a.store(), None)?))))
         .route("/sessions/{id}/card", get(card))
         .route("/sessions/{id}/state", get(async |State(a): Ctx, Path(id): Path<String>| found(views::state(&a.store(), &id)?)))
         .route("/sessions/{id}/timeline", get(timeline))
@@ -78,9 +78,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/colors", post(color))
         .route("/trash", get(async |State(a): Ctx| found(Some(trash::list(&a.store())?))).post(trash_put))
         .route("/trash/{id}/restore", post(trash_restore))
+        .route("/sessions/{id}/show", post(show))
         .route("/sessions/{id}/restore", post(session_restore))
         .route("/sessions/{id}/unarchive", post(unarchive))
-        .route("/archive/{id}/canvas", post(archive_canvas))
         .route("/groups", post(gather))
         .route("/moves", post(shift))
         .route("/positions", post(position))
@@ -132,6 +132,8 @@ async fn needs_token(State(app): Ctx, headers: HeaderMap, req: Request, next: Ne
 struct Overview {
     #[serde(default)]
     all: bool,
+    /// The session whose panel is open.
+    open: Option<String>,
 }
 
 async fn inbox(State(a): Ctx) -> Reply {
@@ -368,18 +370,17 @@ async fn unarchive(State(a): Ctx, Path(id): Path<String>) -> Reply {
 }
 
 #[derive(Deserialize)]
-struct Canvas {
-    show: bool,
+struct Shown {
+    show: layout::Show,
 }
 
-async fn archive_canvas(State(a): Ctx, Path(id): Path<i64>, Json(c): Json<Canvas>) -> Reply {
-    let session = archive::show(&a.store(), id, c.show, now())?
-        .ok_or_else(|| Fail(StatusCode::NOT_FOUND, "This session was deleted, so it cannot be shown or hidden.".into()))?;
-    let _ = changed(&a, Some(&session));
-    Ok(Json(json!({"session_id": session})))
+/// Pins a session to the map, hides it, or leaves that to its age.
+async fn show(State(a): Ctx, Path(id): Path<String>, Json(s): Json<Shown>) -> Reply {
+    let ok = layout::show(&a.store(), &id, s.show, now())?;
+    changed_if(&a, ok)
 }
 
-/// Says too whether the session itself was deleted, and whether it is on the canvas.
+/// Says too whether the session itself was deleted.
 fn archive_get(a: &App, id: i64) -> Reply {
     let store = a.store();
     let mut v = archive::get(&store, id)?;
@@ -387,7 +388,6 @@ fn archive_get(a: &App, id: i64) -> Reply {
         && let Some(s) = v["session_id"].as_str().map(str::to_owned)
     {
         v["deleted"] = json!(archive::deleted(&store, &s)?);
-        v["on_canvas"] = json!(views::overview(&store, now(), false)?.iter().any(|n| n.session_id == s));
     }
     found(v)
 }

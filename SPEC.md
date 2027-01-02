@@ -199,7 +199,14 @@ Messages are shown as formatted Markdown, or as written if I choose that in Sett
 - Edit mode, or holding Alt/Option, lets me drag: a session onto another to group them, or a session or group into a project. On empty space, a session leaves its project and stays where I dropped it, and a group gets a new project. Or I tick sessions under "New group" in a project. Every move can be undone. Otherwise dragging only moves the map.
 - Sessions and groups can be dragged in the sidebar too, with the same results and without edit mode.
 - Projects and unsorted sessions are arranged automatically, in rows with the projects first, until I drag one. From then on they stay where I put them, snap to their neighbours' edges and never overlap. "Tidy up" goes back to the automatic arrangement.
+- Each session's panel says whether it stays on the map:
+  - *Default:* until it is closed or inactive for a day. One that needs me always shows.
+  - *Pin:* always. Its card has a small pin. Deleting it by hand still works.
+  - *Hide:* not until I prompt it, it finishes or it asks for something. What it already waits for stays in the queue, and it still goes to the Trash after 14 days.
+
+  "Show all" on the map lists all of them. The session I have open is always drawn, and selected. If it would not be there otherwise, its card is dashed and goes when I close it.
 - Clicking empty space on the map closes the open panels.
+- Panels open, close and change width in one short movement together with the map, unless the system asks for reduced motion.
 - Projects and groups can have a description, shown on hover.
 - Projects, groups and sessions can each have a tint from a small palette. It only colours backgrounds, so status keeps its borders, icons and labels, and it has no red, orange or yellow, which mean that something needs me.
 - Projects, groups and sessions can each be renamed, focused and deleted, from the panel that opens on click. The sidebar lists all three as a tree that folds at every level, and offers the same.
@@ -312,9 +319,9 @@ A place to keep sessions and context, because harnesses delete old transcripts.
 - The adapter reads the harness's transcript, because the event log misses anything said while the daemon was down.
 - One entry per session. Saving again updates it and keeps a title I changed.
 - The archive button in a session's panel saves it or takes it out. Taking it out can be undone for 30 days, because it may be the only copy left.
-- Deleting an entry on the Archive page removes its contents for good. Automatic saving does not bring either back. The event log is separate and stays.
-- "Hide from canvas" takes a saved session off the map until I prompt it, it finishes or it asks for something. What it already waits for stays in the queue, and "Show all" on the map still lists it. "Unhide from canvas" puts it back, however old it is, until I hide it or it goes to the Trash. Neither leaves the page. Unhiding does not need the harness's own session, since the map is drawn from the event log.
-- If the session itself was deleted, the entry is only something to read: it cannot be shown, hidden or updated. While the session is in the Trash, it can be restored from there.
+- "Remove from Archive" on an entry's page erases its contents for good. It is not called "Delete", which is for sessions. Automatic saving does not bring either back. The event log is separate and stays.
+- An entry links to its session: "Open this session", whether or not the map shows it, or "Restore this session to canvas" while it is in the Trash. Restoring does not leave the page, and does not need the harness's own session, since the map is drawn from the event log.
+- If the session itself was deleted, the entry cannot be updated. Once the session is erased from the Trash, the entry is only something to read.
 - An entry says whether the harness still has the session, and if so offers the command to resume it.
 - Search titles and text, copy or download as Markdown. From M6, an entry can seed a handoff.
 
@@ -324,7 +331,7 @@ Deleting a project, group or session hides its sessions. It never touches the ha
 
 - A trash button appears on hover on the map and in each panel. It asks first, unless I turn that off in Settings. Either way it can be undone.
 - One deletion is one entry, and restoring puts everything back where it was. What was recent then shows on the map again for a day.
-- A session without activity for 14 days goes to the Trash by itself, whatever state it is in, as an entry of its own. Any new activity except closing it brings it back. Restoring or unhiding it starts the 14 days again.
+- A session without activity for 14 days goes to the Trash by itself, whatever state it is in, as an entry of its own, unless it is pinned. Any new activity except closing it brings it back. Restoring or unpinning it starts the 14 days again.
 - After 30 days in the Trash the events, raw payloads, names and notes are erased and overwritten, in the database and its write-ahead log.
 - Prompting a deleted session brings it back, and its critical approvals always show. A new session in a deleted project's folder starts normally.
 

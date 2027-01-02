@@ -46,6 +46,7 @@ const PATHS = {
   minus: "M5 12h14",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   chevron: "M9 6l6 6-6 6",
+  pin: "M9 4h6l-1 6 3.500 3.500H6.500L10 10zM12 13.500V20",
   wide: "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7",
   clock: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2",
   note: "M5 4h14v10l-6 6H5zM19 14h-6v6",
@@ -141,7 +142,7 @@ export const agentName = (n) => agents[n.harness]?.name || n.harness;
 /** Its logo, or its name if there is none. With `full`, both. */
 export const agentMark = (n, full) => {
   const logo = Object.hasOwn(LOGOS, n.harness);
-  return h("span", { className: "agent", title: full ? "" : `Runs in ${agentName(n)}` }, logo && icon(n.harness, "logo-mark"), (full || !logo) && h("span", {}, agentName(n)));
+  return h("span", { className: "agent-mark", title: full ? "" : `Runs in ${agentName(n)}` }, logo && icon(n.harness, "logo-mark"), (full || !logo) && h("span", {}, agentName(n)));
 };
 export const sessionTip = (n, shown) => [n.goal && shown !== n.goal.trim() && n.goal, n.cwd && `Started in ${n.cwd}`].filter(Boolean).join("\n\n");
 export const kindOf = (key) => key.split(":")[0];

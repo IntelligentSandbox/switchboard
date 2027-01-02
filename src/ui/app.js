@@ -18,8 +18,8 @@ let skipped = 0; // how far "next" has moved through the queue
 
 // ---------- data ----------
 
-async function load() {
-  [box, nodes] = await Promise.all([api("/inbox"), api("/overview" + (showAll ? "?all=true" : ""))]);
+async function load(open) {
+  [box, nodes] = await Promise.all([api("/inbox"), api("/overview?" + new URLSearchParams({ all: showAll, ...(open && { open }) }))]);
   setNames(box.names);
   setAgents(box.harnesses);
   // By project number, so a new session never moves the other projects around.
@@ -37,12 +37,12 @@ async function draw(refresh) {
   const r = route();
   try {
     if (!refresh) await enter(r.session);
-    await load();
+    await load(r.session);
     sidebar(r);
     if (!r.session && !r.place) $("panel").hidden = true; // both before drawing, so the map knows its width
     queue(r);
     const only = inFront().length > 0 && box.focus_hides; // the map shows nothing else
-    const some = only ? nodes.filter((n) => inFocus(box.focus, n)) : nodes;
+    const some = only ? nodes.filter((n) => inFocus(box.focus, n) || n.session_id === r.session) : nodes;
     canvas.draw(some, only ? areas.filter((p) => some.some((n) => inside(p, n))) : areas, { focus: box.focus, muted: box.muted, selected: r.session ? "session:" + r.session : r.place });
     zoom(r);
     next(r);
@@ -147,6 +147,14 @@ async function restore(session) {
     await api(`/sessions/${encodeURIComponent(session)}/restore`, {});
     await draw(true);
     toast("Restored.");
+  } catch (e) { toast(e.message); }
+}
+
+/** Pins a session to the map, hides it, or leaves that to its age. */
+async function keep(session, show) {
+  try {
+    await api(`/sessions/${encodeURIComponent(session)}/show`, { show });
+    await draw(true);
   } catch (e) { toast(e.message); }
 }
 
@@ -327,14 +335,12 @@ function sidebar(r) {
 const about = (it) => (it.kind === "approval" ? it.event.detail.command || it.event.detail.path : it.kind === "failure" ? label(it) : "");
 
 /** The item that the keys act on: the open session's, or the first one that has not been skipped. Nothing if it is not on screen. */
-const picked = (r) => (r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && $("queue").offsetWidth) ? box.items[skipped % (box.items.length || 1)] : undefined);
+const picked = (r) => (r.session ? box.items.find((i) => i.event.session_id === r.session) : !r.parts.length || (r.place && getComputedStyle($("queue")).display !== "none") ? box.items[skipped % (box.items.length || 1)] : undefined);
 
 async function openQueue(on) {
-  const used = document.activeElement?.matches(".queue-btn");
   queueOpen = on;
   localStorage.setItem("queue", on ? "open" : "");
   await draw(true);
-  if (used) document.querySelector(".queue-btn")?.focus({ preventScroll: true }); // so that pressing it again works from the keyboard too
   reveal(route());
 }
 
@@ -354,11 +360,13 @@ function queue(r) {
   const { items, held } = box;
   const on = onMap(r) && areas.length > 0;
   el.hidden = !on || !queueOpen;
-  $("queue-box").hidden = !on || queueOpen;
-  // One button in one place: on the map while the queue is closed, and in the corner of the panel while it is open.
+  $("queue-box").hidden = !on;
+  // One button in one place, over the map while the queue is closed and over the corner of the panel while it is open.
   const button = h("button", { className: "queue-btn", title: queueOpen ? "Close (q)" : "Open the queue: everything waiting for you, in order (q)", "aria-label": `Queue, ${items.length} waiting for you`, "aria-expanded": String(queueOpen), onclick: () => openQueue(!queueOpen) }, icon("list"), items.length > 0 && h("b", {}, items.length));
-  $("queue-box").replaceChildren(el.hidden ? button : "");
-  if (el.hidden) return el.replaceChildren();
+  const hadFocus = $("queue-box").contains(document.activeElement);
+  $("queue-box").replaceChildren(button);
+  if (hadFocus) button.focus({ preventScroll: true });
+  if (el.hidden) return; // what it showed stays while it closes
   const now = picked(r);
   const row = (it) => {
     const s = statusOf(it.kind, it.level);
@@ -369,7 +377,7 @@ function queue(r) {
   const scroll = el.querySelector("ol")?.scrollTop;
   const focused = [...el.querySelectorAll("a, button")].indexOf(document.activeElement);
   el.replaceChildren(...[
-    h("header", {}, button, h("h2", {}, "Queue")),
+    h("header", {}, h("h2", {}, "Queue")),
     box.muted && h("p", { className: "small dim" }, `Muted: only critical approvals show here.${held ? ` ${count(held, "item")} held back.` : ""}`),
     inFront().length > 0 && h("p", { className: "small dim" }, `Only ${focusNames().join(", ")}.${held ? ` ${count(held, "item")} held back.` : ""}`),
     box.to_review > box.review_limit && h("p", { className: "small dim" }, `${box.to_review} sessions are waiting for review. Clearing some first keeps this manageable.`),
@@ -446,10 +454,10 @@ function toast(text, sticky) {
 }
 
 // A wider panel can cover the open session's card, so bring it back into view.
-panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, move, gather, set, toast, nodes: () => nodes, focus: inFront, toggleFocus, redraw: () => draw(true) });
+panel.setup({ refresh: () => panel.render(route(), true).then(() => reveal(route())), clear, archive, remove, restore, keep, move, gather, set, toast, nodes: () => nodes, focus: inFront, toggleFocus, redraw: () => draw(true) });
 canvas.setup({ move, place, remove, close });
 dragRows($("side"), { drop: (key, target, e) => move(key, target.to, target.free ? canvas.spotAt(e) : null), text: (key) => { const n = nodes.find((n) => keysOf(n).session === key); return n ? label(n, 40) : name(key); } });
-pages.setup({ refresh: () => pages.render(route().parts[0], box, true), set, setNotify, allowed, toast, visit, redraw: () => draw(true) });
+pages.setup({ refresh: () => pages.render(route().parts[0], box, true), set, setNotify, allowed, toast, visit, restore, redraw: () => draw(true) });
 
 function notify(head, body, tag, hash) {
   if (!allowed()) return;

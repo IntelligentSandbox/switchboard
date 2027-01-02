@@ -680,7 +680,7 @@ pub mod tests {
     #[test]
     fn codex_subagents_nest() {
         let (store, events) = codex("subagents");
-        let nodes = crate::views::overview(&store, events.last().unwrap().ts, true).unwrap();
+        let nodes = crate::views::overview(&store, events.last().unwrap().ts, true, None).unwrap();
         let (outer, inner) = (&nodes[0].agents[0], &nodes[0].agents[1]);
         assert_eq!((outer.label.as_str(), &outer.parent, outer.status), ("outer", &None, "done"));
         assert_eq!((inner.label.as_str(), &inner.parent), ("inner", &Some(outer.agent_id.clone())));
@@ -704,7 +704,7 @@ pub mod tests {
             ingest.payload(&mut store, "codex", ts as i64 + 1, p).unwrap();
         }
         assert_eq!(store.events("kind = 'prompt'", &[]).unwrap().len(), 1);
-        assert_eq!(crate::views::overview(&store, 10, true).unwrap()[0].agents[0].label, "Look");
+        assert_eq!(crate::views::overview(&store, 10, true, None).unwrap()[0].agents[0].label, "Look");
     }
 
     #[test]
